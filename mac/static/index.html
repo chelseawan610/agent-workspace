@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<meta name="color-scheme" content="light">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Agent Workspace">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/ui.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/workspace.css">
+<script defer src="/auth.js"></script>
+<script defer src="/vendor/markdown-it.min.js"></script>
+<script defer src="/vendor/highlight.min.js"></script>
+<script defer src="/richtext.js"></script>
+<script defer src="/workspace.js"></script>
+<script defer src="/ui.js"></script>
+<title>Agent Workspace</title>
+</head>
+<body>
+<div class="app">
+  <aside id="sidebar" class="sidebar" aria-label="Chats">
+    <div class="brand"><span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 7 5 5-5 5M13 16h5"/></svg></span><span class="brand-name">Agent Workspace</span></div>
+    <button id="newConversation" class="sidebar-new" type="button"><span aria-hidden="true">＋</span> New chat</button>
+    <div class="task-views" role="group" aria-label="Chat navigation">
+      <button type="button" data-view="recent" aria-pressed="true">Recent</button>
+      <button type="button" data-view="projects" aria-pressed="false">Projects</button>
+    </div>
+    <label class="task-search-wrap"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.2"/><path d="m15.4 15.4 4.1 4.1"/></svg><span class="task-search-field"><input id="taskSearch" class="task-search" type="search" placeholder="Search chats or projects" aria-label="Search chats or projects"></span></label>
+    <div id="tasks"><div class="history-skeleton" role="status" aria-label="Loading chats"><i></i><i></i><i></i><i></i></div></div>
+  </aside>
+  <main class="main">
+    <header class="top">
+      <div><h1>Agent Workspace</h1></div>
+      <div class="health"><i></i><span id="health">Connecting…</span></div>
+    </header>
+    <section class="chat" aria-label="Chat">
+      <div class="chat-head">
+        <div class="chat-heading"><h2 id="chatTitle">New chat</h2><span id="chatMeta" class="meta"></span></div>
+        <div class="provider" aria-label="Agent"><button id="codex" class="active">Codex</button><button id="claude">Claude</button></div>
+      </div>
+      <div id="messages" class="messages"><div class="history-skeleton" role="status" aria-label="Loading conversation"><i></i><i></i><i></i></div></div>
+      <div class="composer">
+        <textarea id="prompt" aria-label="Message" placeholder="Message your agent…" rows="1"></textarea>
+        <div class="composer-foot">
+          <select id="workspace" class="workspace" aria-label="Project folder"><option value="general">General</option></select>
+          <button id="send" class="send">Send</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

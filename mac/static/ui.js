@@ -1,0 +1,1353 @@
+(function () {
+  window.__enhancedUI = true;
+  // Safari may restore :focus-visible to a summary after a dialog closes,
+  // even when the entire interaction was a tap. Track real input modality.
+  document.documentElement.dataset.sidebarInput='pointer';
+  const pointerInput=()=>{document.documentElement.dataset.sidebarInput='pointer';};
+  document.addEventListener('pointerdown',pointerInput,true);
+  document.addEventListener('touchstart',pointerInput,{capture:true,passive:true});
+  document.addEventListener('keydown',event=>{
+    if(['Tab','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key))document.documentElement.dataset.sidebarInput='keyboard';
+  },true);
+  const promptInput = document.querySelector("#prompt");
+  function installMessageResizeAnchor(messages) {
+    if(!messages||typeof ResizeObserver==='undefined')return;
+    let height=messages.clientHeight;
+    let top=messages.scrollTop;
+    let follow=messages.scrollHeight-top-height<80;
+    // Keyboard/composer layout can emit scroll events before ResizeObserver.
+    // Only intentional scrolling at the known height changes follow mode.
+    messages.addEventListener('scroll',()=>{
+      if(messages.clientHeight!==height)return;
+      top=messages.scrollTop;
+      follow=messages.scrollHeight-top-height<80;
+    },{passive:true});
+    const observer=new ResizeObserver(()=>{
+      const nextHeight=messages.clientHeight;
+      if(nextHeight===height)return;
+      messages.scrollTop=follow?messages.scrollHeight:top;
+      height=nextHeight;
+      top=messages.scrollTop;
+    });
+    observer.observe(messages);
+  }
+  installMessageResizeAnchor(document.querySelector('#messages'));
+  const resizeComposer = () => {
+    promptInput.style.height = "34px";
+    const limit = Math.max(34, Math.min(140, (window.visualViewport?.height || window.innerHeight) * .25));
+    const height = Math.min(limit, Math.max(34, promptInput.scrollHeight));
+    promptInput.style.height = `${height}px`;
+    promptInput.style.overflowY = promptInput.scrollHeight > height ? "auto" : "hidden";
+  };
+  promptInput.addEventListener("input", resizeComposer);
+  // Follow the visible area when Safari's toolbar or software keyboard changes it.
+  let restingViewportHeight = window.visualViewport?.height || window.innerHeight;
+  const fitViewport = () => {
+    const viewport = window.visualViewport;
+    if (viewport && Math.abs(viewport.scale - 1) > 0.05) return;
+    const height = viewport?.height || window.innerHeight;
+    const editing = document.activeElement?.matches("input,textarea,[contenteditable=true]");
+    const keyboardOpen = Boolean((editing || document.documentElement.dataset.keyboardOpen === 'true') && Math.max(restingViewportHeight, window.innerHeight) - height > 120);
+    // A focusout can precede keyboard dismissal; do not learn its reduced height.
+    if (!editing && height >= restingViewportHeight - 120) restingViewportHeight = height;
+    document.documentElement.dataset.keyboardOpen = String(keyboardOpen);
+    document.documentElement.style.setProperty("--viewport-height", `${height}px`);
+    document.documentElement.style.setProperty("--viewport-top", `${viewport?.offsetTop || 0}px`);
+    if(editing)resizeComposer();
+  };
+  window.visualViewport?.addEventListener("resize", fitViewport);
+  window.visualViewport?.addEventListener("scroll", fitViewport);
+  window.addEventListener("resize", fitViewport);
+  document.addEventListener("focusin", fitViewport);
+  document.addEventListener("focusout", () => requestAnimationFrame(fitViewport));
+  window.addEventListener("orientationchange", () => { restingViewportHeight = 0; });
+  fitViewport();
+  const sidebar = document.querySelector("#sidebar");
+  const collapse = document.querySelector("#collapse");
+  const top = document.querySelector(".top");
+  if (sidebar && top && !document.querySelector("#sidebarToggle")) {
+    const heading = top.firstElementChild;
+    const toggle = document.createElement("button");
+    toggle.id = "sidebarToggle";
+    toggle.type = "button";
+    toggle.title = "Collapse sidebar";
+    toggle.setAttribute("aria-label", "Collapse sidebar");
+    toggle.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>';
+    const backdrop = document.createElement("button");
+    backdrop.id = "sidebarBackdrop";
+    backdrop.setAttribute("aria-label", "Close sidebar");
+    backdrop.hidden = true;
+    document.querySelector(".app").appendChild(backdrop);
+    heading?.classList.add("top-left");
+    heading?.prepend(toggle);
+    const setSidebar = (open) => {
+      if (window.matchMedia("(max-width: 720px)").matches) {
+        sidebar.classList.toggle("open", open);
+        backdrop.hidden = !open;
+        toggle.title = open ? "Close sidebar" : "Open sidebar";
+        toggle.setAttribute("aria-label", toggle.title);
+      } else {
+        sidebar.classList.toggle("collapsed", !open);
+        document.querySelector(".app").classList.toggle("sidebar-hidden", !open);
+        backdrop.hidden = true;
+        toggle.title = open ? "Collapse sidebar" : "Expand sidebar";
+        toggle.setAttribute("aria-label", toggle.title);
+      }
+      toggle.setAttribute("aria-expanded", String(open));
+    };
+    window.closeTaskSidebar = () => { if (window.matchMedia("(max-width:720px)").matches) setSidebar(false); };
+    backdrop.onclick = () => setSidebar(false);
+    toggle.onclick = () => {
+      const open = window.matchMedia("(max-width: 720px)").matches
+        ? !sidebar.classList.contains("open")
+        : sidebar.classList.contains("collapsed");
+      setSidebar(open);
+    };
+    collapse?.remove();
+    installSidebarSwipe(sidebar, backdrop, setSidebar);
+    document.querySelector(".main")?.addEventListener("click", (event) => {
+      if (window.matchMedia("(max-width: 720px)").matches && sidebar.classList.contains("open") && !event.target.closest("#sidebarToggle")) {
+        setSidebar(false);
+      }
+    });
+    setSidebar(!window.matchMedia("(max-width: 720px)").matches);
+  }
+  document.querySelector("#mobileMenu")?.remove();
+  installTaskScrollbar();
+  function installTaskScrollbar() {
+    const list=document.querySelector('#tasks');
+    const region=document.createElement('div');region.className='task-scroll-region';
+    list.before(region);region.append(list);
+    const rail=document.createElement('div');rail.className='task-scroll-rail';
+    rail.tabIndex=0;rail.setAttribute('role','scrollbar');rail.setAttribute('aria-label','Scroll chats and projects');
+    rail.setAttribute('aria-controls','tasks');rail.setAttribute('aria-orientation','vertical');
+    rail.innerHTML='<span class="task-scroll-thumb"></span>';region.append(rail);
+    const thumb=rail.firstElementChild;
+    let drag=null;
+    const update=()=>{
+      const max=list.scrollHeight-list.clientHeight;rail.hidden=max<=1;
+      if(max<=1)return;
+      const height=Math.min(rail.clientHeight,Math.max(28,rail.clientHeight*list.clientHeight/list.scrollHeight));
+      thumb.style.height=`${height}px`;thumb.style.transform=`translateY(${(rail.clientHeight-height)*list.scrollTop/max}px)`;
+      rail.setAttribute('aria-valuemin','0');rail.setAttribute('aria-valuemax',String(Math.round(max)));
+      rail.setAttribute('aria-valuenow',String(Math.round(list.scrollTop)));
+    };
+    list.addEventListener('scroll',update,{passive:true});
+    new ResizeObserver(update).observe(region);
+    new MutationObserver(update).observe(list,{childList:true,subtree:true,attributes:true,attributeFilter:['open']});
+    rail.onpointerdown=event=>{
+      event.preventDefault();event.stopPropagation();
+      const travel=rail.clientHeight-thumb.offsetHeight,max=list.scrollHeight-list.clientHeight;
+      if(event.target!==thumb)list.scrollTop=Math.max(0,Math.min(max,(event.clientY-rail.getBoundingClientRect().top-thumb.offsetHeight/2)*max/travel));
+      drag={y:event.clientY,scroll:list.scrollTop,ratio:max/Math.max(1,travel)};
+      rail.setPointerCapture(event.pointerId);rail.classList.add('dragging');update();
+    };
+    rail.onpointermove=event=>{if(drag){list.scrollTop=drag.scroll+(event.clientY-drag.y)*drag.ratio;update();}};
+    rail.onpointerup=rail.onpointercancel=rail.onlostpointercapture=()=>{drag=null;rail.classList.remove('dragging');};
+    rail.onkeydown=event=>{
+      const deltas={ArrowDown:48,ArrowUp:-48,PageDown:list.clientHeight*.8,PageUp:-list.clientHeight*.8,Home:-list.scrollHeight,End:list.scrollHeight};
+      if(event.key in deltas){event.preventDefault();list.scrollTop+=deltas[event.key];update();}
+    };
+    update();
+  }
+  function installSidebarSwipe(panel, backdrop, setOpen) {
+    let gesture = null, ignoreClickUntil = 0;
+    const clearDrag = () => {
+      panel.style.removeProperty('transform'); panel.style.removeProperty('visibility');
+      panel.style.removeProperty('transition'); backdrop.style.removeProperty('opacity');
+    };
+    document.addEventListener('touchstart', event => {
+      if (event.touches.length !== 1 || !window.matchMedia('(max-width:720px)').matches || document.querySelector('dialog[open]')) return;
+      const touch = event.touches[0], opened = panel.classList.contains('open');
+      if (event.target.closest('input,textarea,select,[contenteditable=true],.task-scroll-rail')) return;
+      if (!opened && touch.clientX > 28) return;
+      gesture = {x:touch.clientX,y:touch.clientY,opened,width:panel.getBoundingClientRect().width,claimed:false,dx:0};
+    }, {passive:true});
+    document.addEventListener('touchmove', event => {
+      if (!gesture) return;
+      if (event.touches.length !== 1) { clearDrag(); setOpen(gesture.opened); gesture=null; return; }
+      const dx=event.touches[0].clientX-gesture.x, dy=event.touches[0].clientY-gesture.y;
+      if (!gesture.claimed) {
+        if (Math.abs(dy)>12 && Math.abs(dy)>=Math.abs(dx)) {gesture=null;return;}
+        if (Math.abs(dx)<12 || Math.abs(dx)<Math.abs(dy)*1.4) return;
+        if ((!gesture.opened && dx<0) || (gesture.opened && dx>0)) {gesture=null;return;}
+        gesture.claimed=true;
+      }
+      event.preventDefault(); gesture.dx=dx;
+      const visible=Math.max(0,Math.min(gesture.width,(gesture.opened?gesture.width:0)+dx));
+      panel.style.transition='none'; panel.style.visibility='visible';
+      panel.style.transform=`translateX(${visible-gesture.width}px)`;
+      backdrop.hidden=false; backdrop.style.opacity=String(visible/gesture.width);
+    }, {passive:false});
+    const finish = cancelled => {
+      if (!gesture) return;
+      const current=gesture; gesture=null;
+      if (!current.claimed) return;
+      const changed=!cancelled && Math.abs(current.dx)>=Math.min(80,current.width*.25);
+      clearDrag(); setOpen(changed?!current.opened:current.opened);
+      ignoreClickUntil=Date.now()+350;
+    };
+    document.addEventListener('touchend',()=>finish(false),{passive:true});
+    document.addEventListener('touchcancel',()=>finish(true),{passive:true});
+    document.addEventListener('click',event=>{
+      if(Date.now()<ignoreClickUntil){event.preventDefault();event.stopImmediatePropagation();}
+    },true);
+  }
+  const providerIcons = {
+    codex: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 5-5 5 5 5m6-10 5 5-5 5m-2-12-2 14"/></svg>',
+    claude: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M10 2v16M2 10h16M4.3 4.3l11.4 11.4M4.3 15.7 15.7 4.3M6.9 2.6l6.2 14.8M2.6 13.1l14.8-6.2"/></svg>',
+  };
+  for (const provider of ["codex", "claude"]) {
+    const button = document.querySelector(`#${provider}`);
+    const name = provider === "claude" ? "Claude" : "Codex";
+    button.innerHTML = `${providerIcons[provider]}<span>${name}</span><span class="provider-check" aria-hidden="true">✓</span>`;
+    button.title = `Use ${name} for the next reply`;
+  }
+  const setProvider = (provider) => {
+    const selected = provider === "claude" ? "claude" : "codex";
+    for (const name of ["codex", "claude"]) {
+      const button = document.querySelector(`#${name}`);
+      button.classList.toggle("active", name === selected);
+      button.setAttribute("aria-pressed", String(name === selected));
+    }
+    const name = selected === "claude" ? "Claude" : "Codex";
+    document.querySelector("#prompt").placeholder = `Message ${name}…`;
+    document.querySelector("#prompt").setAttribute("aria-label", `Message ${name}`);
+    document.querySelector("#send").title = `Send to ${name}`;
+    window.workspaceFeatures?.setProvider(selected);
+    if (document.querySelector('#steer')) updateSendState();
+  };
+  document.querySelector("#codex")?.addEventListener("click", () => setProvider("codex"));
+  document.querySelector("#claude")?.addEventListener("click", async () => {
+    if (await window.workspaceFeatures?.chooseClaude()) setProvider("claude");
+  });
+  setProvider("codex");
+  const escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+  // Full Markdown parsing with raw HTML disabled; assets are served locally.
+  function markdown(text) {
+    return window.chatPresentation.markdown(text);
+  }
+  let selectedJobId = sessionStorage.getItem("selected_job") || "";
+  let pendingSubmission = null;
+  let pendingGuidance = null;
+  let conversationMutationEpoch = 0;
+  const messageKeys = new Map();
+  const deletedChatIds = new Set();
+  const confirmedDeletedChatIds = new Set();
+  const removingProjects = new Set();
+  const pendingChatPins = new Map();
+  const visibleJobs = jobs => jobs.filter(job=>!deletedChatIds.has(job.id)).map(job=>pendingChatPins.has(job.id)?{...job,pinned_at:pendingChatPins.get(job.id)}:job);
+  const chatPinIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6m-5 0v6l-3 4v3h10v-3l-3-4V3M12 16v5"/></svg>';
+  const messageKey = turn => messageKeys.get(turn.id) || turn.id;
+  function userBubble(turn) {
+    const images=(turn.attachments||[]).map(image=>`<img data-image-id="${escapeHtml(image.id)}" alt="${escapeHtml(image.name)}" width="96" height="96">`).join('');
+    return `<div class="bubble user" data-message-key="${escapeHtml(messageKey(turn))}:user">${images?`<div class="message-images">${images}</div>`:''}${escapeHtml(turn.prompt)}</div>`;
+  }
+  function pendingBubble(turn) {
+    return `<div class="pending-reply" role="status" data-message-key="${escapeHtml(messageKey(turn))}:pending">${turn.state==='failed'?'<span class="pending-failed">Not confirmed sent. Check the connection before retrying.</span>':'<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Sending…</span>'}</div>`;
+  }
+  function showOutgoing(job, turn) {
+    // This fast path only inserts the new bubble; it never reparses previous replies.
+    const messages=document.querySelector('#messages');
+    if(messages.dataset.job!==job.id)messages.replaceChildren();
+    const template=document.createElement('template');template.innerHTML=userBubble(turn)+pendingBubble(turn);
+    const nodes=[...template.content.children];
+    for(const node of nodes){node.__renderSource=node.outerHTML;messages.append(node);}
+    messages.dataset.job=job.id;
+    window.workspaceFeatures?.hydrateImages(nodes[0]);
+    messages.scrollTop=messages.scrollHeight;
+    if(!window.matchMedia('(prefers-reduced-motion: reduce)').matches){
+      nodes[0].animate([{opacity:.4,transform:'translateY(16px) scale(.985)'},{opacity:1,transform:'translateY(0) scale(1)'}],{duration:260,easing:'cubic-bezier(.2,.8,.2,1)'});
+      nodes[1].animate([{opacity:0},{opacity:1}],{duration:200,delay:70,fill:'backwards'});
+    }
+    document.querySelector('#chatTitle').textContent=job.title||'Chat';
+    const meta=document.querySelector('#chatMeta');meta.textContent=job.state==='running'?'Running':'Sending';meta.className=`meta state-tag ${job.state==='running'?'running':'queued'}`;
+    requestAnimationFrame(()=>{if(selectedJobId===job.id)messages.scrollTop=messages.scrollHeight;});
+  }
+  function afterMessagePaint() {
+    return new Promise(resolve=>{
+      // Let the browser paint the local message before costly history/sidebar updates.
+      const fallback=setTimeout(resolve,100);
+      requestAnimationFrame(()=>setTimeout(()=>{clearTimeout(fallback);resolve();},0));
+    });
+  }
+  let lastJobsSignature = "";
+  let lastMessageSignature = "";
+  let serverClockOffset = 0;
+  let lastSuccessfulPoll = 0;
+  const activityPreferences = new Map();
+  function parsedItems(turn) {
+    const items = [], positions = new Map(), errors = new Set();
+    for (const line of String(turn.output || "").split("\n")) {
+      try {
+        const event = JSON.parse(line);
+        const item = event.item || (["error", "turn.failed"].includes(event.type) ? {type:"error", message:event.message || event.error?.message || "Agent failed"} : null);
+        if (!item?.type || item.type === "reasoning") continue;
+        if (item.type === "error") { if (errors.has(item.message)) continue; errors.add(item.message); }
+        if (item.id && positions.has(item.id)) items[positions.get(item.id)] = item;
+        else { if (item.id) positions.set(item.id, items.length); items.push(item); }
+      } catch (_) {}
+    }
+    return items;
+  }
+  function toolName(item) {
+    if (item.type === "command_execution") return "Terminal";
+    if (item.type === "file_change") return "File changes";
+    if (item.type === "web_search") return "Web search";
+    if (item.type === "todo_list") return "Plan";
+    if (item.type === "error") return "Notice";
+    return item.tool || item.name || item.type.replaceAll("_", " ");
+  }
+  function failureMessage(turn,items) {
+    const raw=String(turn.output||'').split('\n').filter(line=>{try{JSON.parse(line);return false;}catch{return Boolean(line.trim());}}).slice(-3).join(' ');
+    const error=turn.error?.message||items.filter(item=>item.type==='error').at(-1)?.message||raw;
+    if(/NoneType.*str|unsupported operand type/.test(error))return 'The web connector stopped while reading tool output. This parsing bug has been fixed. Send a follow-up to continue; existing file changes may already be present.';
+    if(/\b429\b|rate.?limit|too many requests/i.test(error))return 'The model service returned a rate limit (429). Try again later or choose another model.';
+    if(/\b401\b|unauthorized|authentication/i.test(error))return 'The agent could not authenticate with its model service. Check the agent login on your Mac.';
+    if(/timed out after 15 minutes/i.test(error))return 'This run reached the 15-minute execution limit. Its progress is saved; send a follow-up to continue.';
+    if(/Service restarted|service restarted/i.test(error))return 'The Mac service restarted during this reply. Progress is saved; send a follow-up to continue.';
+    return error?`This run failed: ${String(error).slice(0,300)}`:'This run failed. Expand Failed above for details.';
+  }
+  function stepForTurn(turn) {
+    if (turn.stop_requested && turn.state === 'running') return 'Stopping…';
+    if (turn.state === 'stopped') return 'Stopped';
+    if (turn.state === "queued") return "Waiting to start";
+    if (turn.state === "succeeded") return "Completed";
+    if (turn.state === "failed") return "Failed";
+    const items = parsedItems(turn);
+    const active = items.findLast((item) => ["in_progress", "running"].includes(item.status));
+    if (active) return `Running ${toolName(active)}`;
+    return items.at(-1)?.type === "agent_message" ? "Writing reply" : items.length ? "Processing results" : "Waiting for agent";
+  }
+  function duration(ms) {
+    const seconds = Math.max(0, Math.floor(ms / 1000));
+    return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2,"0")}s`;
+  }
+  function toolDetails(item) {
+    const value = (data) => typeof data === "string" ? data : JSON.stringify(data, null, 2);
+    const section = (label, data) => data == null || data === "" ? "" : `<div class="tool-section">${escapeHtml(label)}</div><pre>${escapeHtml(value(data))}</pre>`;
+    if (item.type === "command_execution") return section("Command", item.command) + section("Result", item.aggregated_output || item.output) + (item.exit_code != null ? `<div class="tool-section">Exit code ${escapeHtml(item.exit_code)}</div>` : "");
+    if (["mcp_tool_call", "tool_call"].includes(item.type)) return section("Tool", [item.server, item.tool || item.name].filter(Boolean).join(" / ")) + section("Arguments", item.arguments || item.input) + section("Result", item.result || item.output) + section("Error", item.error);
+    if (item.type === "file_change" && Array.isArray(item.changes)) return item.changes.map((change) => section(`${change.kind || "Modified"} · ${change.path || "File"}`, change.diff || change.patch || "No patch content was provided by the agent.")).join("");
+    if (item.type === "web_search") return section("Search", item.query) + section("Results", item.results || item.result);
+    if (item.type === "todo_list" && Array.isArray(item.items)) return `<ul>${item.items.map((step) => `<li>${step.completed ? "✓ " : "○ "}${escapeHtml(step.text)}</li>`).join("")}</ul>`;
+    if (item.type === "error") return section("Notice", item.message);
+    return section("Details", item);
+  }
+  function updateActivityClocks() {
+    document.querySelectorAll(".activity").forEach((node) => {
+      const active = ["running", "queued"].includes(node.dataset.state);
+      const started = Date.parse(node.dataset.started), finished = Date.parse(node.dataset.finished);
+      const now = Date.now() + serverClockOffset;
+      node.querySelector(".activity-clock").textContent = Number.isFinite(started) && (active || Number.isFinite(finished)) ? duration((active ? now : finished) - started) : "";
+      const info = node.querySelector(".activity-info");
+      if (!active) return;
+      const disconnected = lastSuccessfulPoll && Date.now() - lastSuccessfulPoll > 7000;
+      node.querySelector(".activity-label").textContent = disconnected ? "Connection interrupted" : node.dataset.step;
+      const last = Date.parse(node.dataset.lastOutput || node.dataset.started);
+      const silent = Number.isFinite(last) ? Math.max(0, now - last) : 0;
+      info.textContent = disconnected ? "Live updates are unavailable. The task may still be running on your Mac; reconnecting automatically." : silent > 20000 ? `No new output for ${duration(silent)}. The process is still running; remaining time is unknown.` : "Live activity · elapsed time, not a countdown. Remaining time is not available.";
+    });
+  }
+  setInterval(updateActivityClocks, 1000);
+  window.renderMessages = (job) => {
+    const messages = document.querySelector("#messages");
+    if (!messages || !job) return;
+    const turns = job.turns?.length ? job.turns : [job];
+    const signature = JSON.stringify([job.id, job.title, job.state, turns, pendingGuidance]);
+    if (signature === lastMessageSignature) return;
+    const sameJob = messages.dataset.job === job.id;
+    const nearBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
+    const previousScroll = messages.scrollTop;
+    const expanded = new Set([...messages.querySelectorAll("details[open]")].map((node) => node.dataset.key));
+    lastMessageSignature = signature;
+    const parts = [];
+    for (const [turnIndex, turn] of turns.entries()) {
+    parts.push(userBubble({...turn,id:turn.id||String(turnIndex)}));
+    if (turn.local_pending) {
+      parts.push(pendingBubble(turn));
+      continue;
+    }
+    const guidance = [...(turn.steers || [])];
+    if (pendingGuidance?.turnId === turn.id) guidance.push(pendingGuidance);
+    for (const message of guidance) {
+      const pictures=(message.attachments||[]).map(image=>`<img data-image-id="${escapeHtml(image.id)}" alt="${escapeHtml(image.name)}" width="96" height="96">`).join('');
+      parts.push(`<div class="bubble user guidance-message" data-message-key="${escapeHtml(message.id)}:guidance">${pictures?`<div class="message-images">${pictures}</div>`:''}${escapeHtml(message.prompt)}<small>${message.pending?'Sending guidance…':'Guidance sent to this turn'}</small></div>`);
+    }
+    if(turn.state==='stopped'&&!turn.started_at){
+      parts.push(`<p class="stopped-notice" role="status" data-message-key="${escapeHtml(turn.id)}:cancelled">Cancelled before starting · this message was not executed.</p>`);
+      continue;
+    }
+    if (turn.state === 'queued') {
+      const waiting=turns.slice(0,turnIndex).some(t=>['queued','running'].includes(t.state));
+      parts.push(`<div class="queued-message" role="status" data-message-key="${escapeHtml(turn.id)}:queued"><i></i>${waiting?'Queued · starts after the previous reply':'Queued · preparing your agent'}</div>`);
+      continue;
+    }
+    const items = parsedItems(turn);
+    const state = turn.state || job.state;
+    const active = ["running", "queued"].includes(state);
+    const {final:lastReply} = window.chatPresentation.splitResponse(items,state);
+    const key = `${turn.id || turnIndex}:activity`;
+    parts.push(`<article class="assistant-turn" data-message-key="${escapeHtml(turn.id||turnIndex)}:assistant" data-state="${escapeHtml(state)}"><header class="assistant-identity"><span class="assistant-avatar ${turn.provider==='claude'?'claude':'codex'}">${providerIcons[turn.provider]||providerIcons.codex||''}</span><span>${turn.provider==='claude'?'Claude':'Codex'}</span>${turn.model?`<span class="model-used" title="${escapeHtml(turn.model)}">${escapeHtml(turn.model)}${turn.effort?` · ${escapeHtml(turn.effort)}`:''}</span>`:''}</header>`);
+    const tools = items.filter((item) => !["agent_message", "error"].includes(item.type));
+    const activity = [];
+    for (const [index, item] of items.entries()) {
+      if (item === lastReply) continue;
+      if (item.type === "agent_message") {
+        activity.push(`<div class="activity-update"><div class="markdown">${markdown(item.text)}</div></div>`);
+        continue;
+      }
+      const failed = item.status === "failed" || (item.exit_code != null && item.exit_code !== 0);
+      const status = item.type === "error" ? "" : failed ? "Failed" : ["completed", "succeeded"].includes(item.status) ? "Done" : active ? "Running" : ['failed','stopped'].includes(state) ? "Interrupted" : "Done";
+      const command = String(item.command || "").replace(/^.*?\b(?:zsh|bash|sh)\s+-lc\s+(['"])([\s\S]*)\1$/, "$2");
+      const description = command || item.query || item.path || item.tool || item.name || (Array.isArray(item.changes) ? item.changes.map((change) => change.path).join(", ") : "");
+      const body = toolDetails(item);
+      activity.push(`<details class="bubble tool" data-key="${escapeHtml(key + ':' + (item.id || index))}"><summary><span>${escapeHtml(toolName(item))}</span><span class="tool-summary">${escapeHtml(description)}</span><span class="tool-status ${failed ? "failed" : ""}">${status}</span></summary><div class="tool-body">${body}</div></details>`);
+    }
+    if (!items.length && turn.output && state === 'failed' && turn.provider !== "claude") activity.push(`<details class="bubble tool" data-key="${key}:raw"><summary>Run details</summary><div class="tool-body"><pre>${escapeHtml(turn.output)}</pre></div></details>`);
+    if (state === "failed" && items.length) {
+      const diagnostic = String(turn.output || "").split("\n").filter((line) => { try { JSON.parse(line); return false; } catch (_) { return line.trim(); } }).join("\n");
+      if (diagnostic) activity.push(`<details class="bubble tool" data-key="${key}:error"><summary>Error details</summary><div class="tool-body"><pre>${escapeHtml(diagnostic)}</pre></div></details>`);
+    }
+    const step = stepForTurn({...turn, state});
+    const preferenceKey=`${job.id}:${key}:${active?'live':'done'}`;
+    const shouldOpen=activityPreferences.has(preferenceKey)?activityPreferences.get(preferenceKey):active||['failed','stopped'].includes(state);
+    parts.push(`<details class="activity" data-key="${key}" data-preference="${escapeHtml(preferenceKey)}" ${shouldOpen?'open':''} data-state="${escapeHtml(state)}" data-step="${escapeHtml(step)}" data-started="${escapeHtml(turn.started_at || '')}" data-finished="${escapeHtml(turn.finished_at || '')}" data-last-output="${escapeHtml(turn.last_output_at || '')}"><summary><i class="activity-mark"></i><span class="activity-label">${escapeHtml(step)}</span>${tools.length ? `<span class="activity-count">· ${tools.length} tool${tools.length === 1 ? '' : 's'}</span>` : ''}<span class="activity-clock"></span></summary><div class="activity-body"><p class="activity-info">${active ? "Waiting for updates…" : activity.length ? "Progress and tool details" : "Answered directly · no tools used."}</p>${activity.join('')}</div></details>`);
+    const reply = lastReply?.text || (!items.length && turn.provider === "claude" && state !== "failed" ? turn.output : "");
+    if (reply) parts.push(`<div class="final-answer markdown">${markdown(reply)}</div>`);
+    if(state==='stopped')parts.push(`<p class="stopped-notice">${turn.started_at?'Stopped. Partial output and file changes are kept.':'Cancelled before starting. This message was not executed.'}</p>`);
+    if (state === "failed") {
+      const warning = failureMessage(turn,items);
+      parts.push(`<p class="run-warning">${escapeHtml(warning)}</p>`);
+    }
+    parts.push('</article>');
+    }
+    const template=document.createElement('template');template.innerHTML=parts.join('');
+    const previousNodes=new Map([...messages.children].map(node=>[node.dataset.messageKey,node]));
+    const nodes=[...template.content.children].map(node=>{
+      const previous=previousNodes.get(node.dataset.messageKey),html=node.outerHTML;
+      if(sameJob&&previous?.__renderSource===html)return previous;
+      node.__renderSource=html;return node;
+    });
+    // Keep unchanged nodes in place: removing/reinserting them restarts animations
+    // and makes sent messages blink when the acknowledgement arrives.
+    const retained=new Set(nodes);
+    for(const child of [...messages.children])if(!retained.has(child))child.remove();
+    nodes.forEach((node,index)=>{if(messages.children[index]!==node)messages.insertBefore(node,messages.children[index]||null);});
+    window.workspaceFeatures?.hydrateImages(messages);
+    messages.querySelectorAll("details:not(.activity)").forEach((node) => {
+      node.open = sameJob && expanded.has(node.dataset.key);
+    });
+    messages.querySelectorAll('.activity > summary').forEach(summary=>{summary.onclick=()=>{const panel=summary.parentElement;activityPreferences.set(panel.dataset.preference,!panel.open);};});
+    messages.querySelectorAll('.copy-code').forEach(button=>{button.onclick=async()=>{
+      const code=button.closest('.code-card').querySelector('code').textContent;
+      try {
+        if(navigator.clipboard&&window.isSecureContext)await navigator.clipboard.writeText(code);
+        else {const textarea=document.createElement('textarea');textarea.value=code;textarea.style.cssText='position:fixed;left:-9999px;font-size:16px';document.body.append(textarea);textarea.select();const ok=document.execCommand('copy');textarea.remove();if(!ok)throw Error('Copy unavailable');}
+        button.textContent='Copied';setTimeout(()=>{if(button.isConnected)button.textContent='Copy';},1800);
+      }catch(_){button.textContent='Select to copy';}
+    };});
+    updateActivityClocks();
+    messages.dataset.job = job.id;
+    messages.scrollTop = !sameJob || nearBottom ? messages.scrollHeight : previousScroll;
+    const title = document.querySelector("#chatTitle");
+    const meta = document.querySelector("#chatMeta");
+    if (title) title.textContent = job.title || "Chat";
+    if (meta) { meta.textContent = labels[job.state] || job.state; meta.className = `meta state-tag ${job.state}`; }
+  };
+  const send = document.querySelector("#send");
+  const composerActions=document.createElement('div');composerActions.className='composer-actions';
+  send.replaceWith(composerActions);composerActions.append(send);
+  function mergePending(jobs) {
+    if (!pendingSubmission) return jobs;
+    const pending = pendingSubmission;
+    const actual = jobs.find(job => job.id === pending.job.id);
+    if (actual?.turns?.length > pending.beforeCount && !actual.turns[pending.beforeCount]?.local_pending && actual.turns[pending.beforeCount]?.prompt === pending.turn.prompt) {
+      messageKeys.set(actual.turns[pending.beforeCount].id,pending.turn.id);
+      pendingSubmission = null;
+      return jobs;
+    }
+    const combined = {...pending.job, ...(actual || {}), model:pending.turn.model, effort:pending.turn.effort, state:actual?.state==='running'?'running':pending.turn.state,
+      turns:[...(actual?.turns || pending.history).filter(turn=>!turn.local_pending), pending.turn]};
+    return actual ? jobs.map(job => job.id === actual.id ? combined : job) : [...jobs, combined];
+  }
+  let submitting = false;
+  const sendError = document.createElement("div");
+  sendError.id = "sendError";
+  sendError.setAttribute("role", "alert");
+  sendError.hidden = true;
+  document.querySelector(".composer")?.append(sendError);
+  const steer = document.createElement('button');
+  steer.id='steer';steer.type='button';steer.className='steer';steer.textContent='Steer';steer.hidden=true;
+  send.before(steer);
+  const stopRequests=new Set();
+  const stopIcon='<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+  const stopButton=document.createElement('button');stopButton.id='stopRun';stopButton.type='button';stopButton.className='stop-run';stopButton.innerHTML=stopIcon;stopButton.hidden=true;
+  steer.before(stopButton);
+  function composerState(job,hasDraft,uploading,sending,requestingStop) {
+    const turns=job?.turns||[];
+    const busy=turns.some(t=>['running','queued'].includes(t.state))||['running','queued'].includes(job?.state);
+    const running=turns.find(t=>t.state==='running');
+    const stopping=Boolean(requestingStop||turns.some(t=>t.state==='running'&&t.stop_requested));
+    const stoppable=turns.some(t=>['running','queued'].includes(t.state)&&!t.local_pending);
+    return {busy,stopping,action:busy&&!hasDraft?'stop':'send',
+      label:stopping?'Stopping…':sending?'Sending…':busy?hasDraft?'Queue':'Stop':'Send',
+      sendDisabled:stopping||sending||(busy&&!hasDraft?!stoppable:uploading||!hasDraft),
+      showSteer:busy&&hasDraft,steerDisabled:stopping||sending||uploading||!running?.can_steer||running.provider!=='codex',
+      showStop:busy&&hasDraft,stopDisabled:stopping||sending||!stoppable,
+      steerTitle:running?.provider==='codex'&&running.can_steer?'Guide the current Codex reply using its current model.':'Guidance is available once a Codex turn is ready. Queue remains available.'};
+  }
+  function updateSendState() {
+    const active = latestJobs.find((job) => job.id === selectedJobId);
+    const uploading = Boolean(window.workspaceFeatures?.hasPendingImages());
+    const hasDraft=Boolean(promptInput.value.trim()||window.workspaceFeatures?.attachmentRecords()?.length||uploading);
+    const state=composerState(active,hasDraft,uploading,submitting,stopRequests.has(selectedJobId));
+    send.disabled=state.sendDisabled;send.dataset.action=state.action;
+    send.classList.toggle('is-stop',state.action==='stop');
+    const content=state.action==='stop'&&!state.stopping&&!submitting?stopIcon:state.label;
+    if(send.dataset.visual!==content){send.innerHTML=content;send.dataset.visual=content;}
+    send.setAttribute('aria-label',state.action==='stop'?'Stop reply and queued messages':state.label);
+    send.title=state.action==='stop'?'Stop current reply and cancel queued messages':state.busy?'Queue after this reply, using the selected model':'Send message';
+    steer.hidden=!state.showSteer;steer.disabled=state.steerDisabled;steer.title=state.steerTitle;
+    stopButton.hidden=!state.showStop;stopButton.disabled=state.stopDisabled;
+    stopButton.title='Stop current reply and cancel queued messages';stopButton.setAttribute('aria-label',stopButton.title);
+  }
+  promptInput.addEventListener('input',updateSendState);
+  document.addEventListener('attachments-changed', updateSendState);
+  async function stopCurrentRun(){
+    const job=latestJobs.find(item=>item.id===selectedJobId);
+    const turnIds=(job?.turns||[]).filter(t=>['running','queued'].includes(t.state)&&!t.local_pending).map(t=>t.id);
+    if(!turnIds.length||submitting||stopRequests.has(job.id))return;
+    stopRequests.add(job.id);conversationMutationEpoch++;sendError.hidden=true;updateSendState();
+    try{
+      const response=await fetch('/api/stop',{method:'POST',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},body:JSON.stringify({conversation_id:job.id,turn_ids:turnIds}),signal:AbortSignal.timeout(25000)});
+      const data=await response.json();if(!response.ok)throw Error(data.error||'Stop request failed.');
+      conversationMutationEpoch++;
+      if(data.job){latestJobs=latestJobs.map(item=>item.id===job.id?data.job:item);if(selectedJobId===job.id)window.renderMessages(data.job);renderTaskList(latestJobs);}
+    }catch(error){sendError.textContent=`Stop not confirmed: ${error.message} Refresh the connection and check the run before retrying.`;sendError.hidden=false;}
+    finally{stopRequests.delete(job.id);updateSendState();void poll().catch(()=>{});}
+  }
+  stopButton.onclick=stopCurrentRun;
+  steer.onclick=async()=>{
+    const job=latestJobs.find(item=>item.id===selectedJobId);
+    const turn=job?.turns?.find(item=>item.state==='running'&&item.can_steer);
+    const input=document.querySelector('#prompt');
+    const settings=window.workspaceFeatures?.snapshot()||{};
+    const prompt=input.value.trim()||(settings.attachments?.length?'Use these images as additional context.':'');
+    if(!turn||!prompt||submitting||steer.disabled)return;
+    submitting=true;sendError.hidden=true;
+    conversationMutationEpoch++;
+    const guidance={id:`guidance-${Date.now()}`,turnId:turn.id,prompt,attachments:window.workspaceFeatures?.attachmentRecords()||[],pending:true};
+    pendingGuidance=guidance;
+    input.value='';resizeComposer();window.workspaceFeatures?.clearImages();
+    window.renderMessages(job);updateSendState();
+    try{
+      const response=await fetch('/api/steer',{method:'POST',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},
+        body:JSON.stringify({conversation_id:job.id,turn_id:turn.id,prompt,attachments:settings.attachments||[]}),signal:AbortSignal.timeout(45000)});
+      const data=await response.json();if(!response.ok)throw Error(data.error||`HTTP ${response.status}`);
+      conversationMutationEpoch++;
+      pendingGuidance=null;
+      if(data.job){latestJobs=latestJobs.map(item=>item.id===job.id?data.job:item);if(selectedJobId===job.id)window.renderMessages(data.job);}
+      void poll().catch(()=>{});
+    }catch(error){
+      pendingGuidance=null;sendError.textContent=`Guidance not confirmed: ${error.message}. Check the chat before retrying.`;sendError.hidden=false;
+      if(!input.value){input.value=prompt;resizeComposer();window.workspaceFeatures?.restoreImages(guidance.attachments);}
+      lastMessageSignature='';window.renderMessages(latestJobs.find(item=>item.id===job.id));
+    }finally{submitting=false;updateSendState();}
+  };
+  if (send) send.onclick = async () => {
+    if(send.disabled)return;
+    if(send.dataset.action==='stop'){await stopCurrentRun();return;}
+    const settings = window.workspaceFeatures?.snapshot() || {};
+    const prompt = document.querySelector("#prompt")?.value.trim() || (settings.attachments?.length ? "Describe the attached images." : "");
+    const currentToken = localStorage.getItem("control_token");
+    if (!prompt) return;
+    if (!currentToken) {
+      document.querySelector("#healthButton")?.click();
+      return;
+    }
+    if (send.disabled || submitting) return;
+    if (!window.workspaceFeatures?.isAvailable()) { sendError.textContent='This agent is not installed on your Mac. Select Codex.'; sendError.hidden=false; return; }
+    submitting = true;
+    conversationMutationEpoch++;
+    sendError.hidden = true;
+    updateSendState();
+    const provider = document.querySelector("#claude")?.classList.contains("active") ? "claude" : "codex";
+    const workspace = document.querySelector("#workspace")?.value;
+    const conversationId = selectedJobId || null;
+    const original = latestJobs.find(job=>job.id===conversationId);
+    const history = (original?.turns || []).filter(turn=>!turn.local_pending);
+    const localId = conversationId || `pending-${Date.now()}`;
+    const turn = {id:`pending-turn-${Date.now()}`,local_pending:true,provider,prompt,model:settings.model||'',effort:settings.effort||'',
+      attachments:window.workspaceFeatures?.attachmentRecords()||[],state:'queued',created_at:new Date().toISOString()};
+    pendingSubmission = {beforeCount:history.length,history,turn,
+      job:{...(original||{}),id:localId,title:original?.title||prompt.slice(0,34),provider,workspace,model:turn.model,effort:turn.effort,created_at:original?.created_at||turn.created_at}};
+    selectedJobId = localId;
+    latestJobs = mergePending(latestJobs);
+    const input=document.querySelector('#prompt');
+    input.value=''; resizeComposer();
+    window.workspaceFeatures?.clearImages();
+    showOutgoing(latestJobs.find(job=>job.id===localId),turn);
+    try {
+      await afterMessagePaint();
+      const response = await fetch("/api/codex", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${currentToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ provider, workspace, prompt, conversation_id: conversationId, ...settings }),
+        signal:AbortSignal.timeout(45000),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.job_id) throw new Error(data.error || `HTTP ${response.status}`);
+      conversationMutationEpoch++;
+      const confirmed=data.job?.turns?.[history.length];
+      if(confirmed?.prompt===turn.prompt)messageKeys.set(confirmed.id,turn.id);
+      const messages=document.querySelector('#messages');
+      if(messages.dataset.job===localId)messages.dataset.job=data.job_id;
+      if(pendingSubmission)pendingSubmission.job.id=data.job_id;
+      latestJobs=latestJobs.map(job=>job.id===localId?{...job,id:data.job_id}:job);
+      if(selectedJobId===localId){selectedJobId=data.job_id;sessionStorage.setItem('selected_job',selectedJobId);}
+      if(data.job){
+        pendingSubmission=null;
+        latestJobs=latestJobs.map(job=>job.id===data.job_id?data.job:job);
+        if(selectedJobId===data.job_id)window.renderMessages(data.job);
+        renderTaskList(latestJobs);
+      }
+      void poll().catch(()=>{});
+    } catch (error) {
+      sendError.textContent = `Could not send: ${error.message || error}`;
+      sendError.hidden = false;
+      if(pendingSubmission){
+        pendingSubmission.turn.state='failed';
+        latestJobs=mergePending(latestJobs.map(job=>job.id===localId?{...job,turns:history}:job));
+        if(selectedJobId===localId){
+          window.renderMessages(latestJobs.find(job=>job.id===localId));
+          if(!input.value){input.value=prompt;resizeComposer();window.workspaceFeatures?.restoreImages(turn.attachments);}
+          if(!conversationId){selectedJobId='';sessionStorage.removeItem('selected_job');}
+        }
+      }
+    } finally {
+      submitting = false;
+      updateSendState();
+    }
+  };
+  let connectionState = "checking";
+  let connectionPermission = '';
+  let lastConnectionCheck = null;
+  let healthRequest = null;
+  function refreshConnectionPanel() {
+    const panel = document.querySelector("#connectionPanel");
+    if (!panel) return;
+    const names = {online:"Mac online", missing:"Token required", invalid:"Token expired or invalid", retry:"Mac unreachable", checking:"Checking connection…"};
+    const state = panel.querySelector(".connection-status");
+    state.textContent = names[connectionState]; state.dataset.state = connectionState;
+    panel.querySelector(".connection-time").textContent = lastConnectionCheck ? `Last checked ${lastConnectionCheck.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", second:"2-digit"})}` : "Not checked yet";
+    let access=panel.querySelector('#accessMode');
+    if(!access){access=document.createElement('p');access.id='accessMode';panel.querySelector('.connection-time').after(access);}
+    access.textContent=connectionPermission;
+    panel.querySelector("#changeConnectionToken").textContent = ["missing", "invalid"].includes(connectionState) ? "Enter token" : "Change token";
+    const notice = panel.querySelector("#connectionNotice");
+    if (connectionState !== "online" && notice.dataset.success === "true") {
+      notice.hidden = true; notice.dataset.success = "false";
+    }
+  }
+  function openConnectionPanel(openToken) {
+    const existing = document.querySelector("#connectionPanel");
+    if (existing) { existing.close(); return; }
+    const dialog = document.createElement("dialog");
+    dialog.id = "connectionPanel"; dialog.className = "project-dialog connection-dialog";
+    dialog.setAttribute("aria-label", "Mac connection");
+    dialog.innerHTML = '<header><h2>Mac connection</h2><button type="button" aria-label="Close connection panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header><div class="connection-status"></div><p class="project-hint connection-time"></p><div class="connection-actions"><button type="button" id="checkConnection"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 14 6M4 12a8 8 0 0 0 14 6"/></svg><span>Check connection</span></button><button type="button" id="changeConnectionToken" class="connection-secondary">Change token</button></div><p id="connectionNotice" role="status" hidden></p>';
+    dialog.querySelector("header button").onclick = () => dialog.close();
+    dialog.onclick = (event) => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } };
+    const healthButton = document.querySelector("#healthButton");
+    dialog.onclose = () => { dialog.remove(); healthButton.setAttribute("aria-expanded", "false"); healthButton.focus(); };
+    dialog.querySelector("#changeConnectionToken").onclick = () => { dialog.close(); openToken(); };
+    dialog.querySelector("#checkConnection").onclick = async () => {
+      const check = dialog.querySelector("#checkConnection");
+      const notice = dialog.querySelector("#connectionNotice");
+      check.disabled = true; check.querySelector("span").textContent = "Checking…";
+      notice.hidden = false; notice.dataset.success = "false"; notice.textContent = "Contacting your Mac…";
+      const result = await updateHealth();
+      if (!dialog.isConnected) return;
+      notice.dataset.success = String(result === "online");
+      notice.textContent = result === "online" ? "Connection successful." : result === "missing" || result === "invalid" ? "Enter a valid token to connect." : "Could not reach your Mac. Automatic retries continue; no new token is needed.";
+      check.disabled = false; check.querySelector("span").textContent = "Check connection";
+    };
+    document.body.append(dialog);
+    refreshConnectionPanel(); dialog.showModal(); healthButton.setAttribute("aria-expanded", "true");
+    updateHealth();
+  }
+  const health = document.querySelector("#health");
+  if (health && !document.querySelector("#healthButton")) {
+    const button = document.createElement("button");
+    button.id = "healthButton";
+    button.className = "health";
+    button.setAttribute("aria-haspopup", "dialog");
+    button.setAttribute("aria-expanded", "false");
+    button.title = "View connection status";
+    button.innerHTML = `<i></i><span id="health">${localStorage.getItem('control_token')?'Connecting…':'Connect Mac'}</span>`;
+    health.parentElement.replaceWith(button);
+    const openToken = () => {
+      if (document.querySelector("#tokenOverlay")) return;
+      const overlay = document.createElement("div");
+      overlay.id = "tokenOverlay";
+      overlay.style.cssText = "position:fixed;inset:0;background:#f7f7f5ed;display:grid;place-items:center;z-index:30;padding:18px";
+      overlay.innerHTML = '<form style="width:min(420px,100%);background:#fff;border:1px solid #e3e2dd;border-radius:12px;padding:22px;box-shadow:0 12px 40px #0002"><h2 style="margin:0 0 6px;font-size:18px">Connect Mac</h2><p id="tokenMessage" style="color:#77766f;font-size:13px">Paste your control token to connect.</p><input id="tokenInput" type="password" autocomplete="off" style="width:100%;padding:11px;border:1px solid #d3d1ca;border-radius:8px"><button type="submit" style="width:100%;margin-top:10px;padding:11px;border:0;border-radius:8px;background:#2b2b29;color:#fff">Connect</button></form>';
+      document.body.appendChild(overlay);
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.textContent = "Cancel";
+      cancel.style.cssText = "display:block;margin:12px auto 0;border:0;background:none;padding:8px";
+      cancel.onclick = () => overlay.remove();
+      overlay.querySelector("form").appendChild(cancel);
+      overlay.querySelector("form").onsubmit = async (event) => {
+        event.preventDefault();
+        const value = overlay.querySelector("#tokenInput").value.trim();
+        if (!value) return;
+        const message = overlay.querySelector("#tokenMessage");
+        try {
+          const response = await fetch("/api/health", { headers: { Authorization: `Bearer ${value}` }, signal: AbortSignal.timeout(8000) });
+          if (!response.ok) {
+            message.textContent = response.status === 401 ? "Invalid token. Check it and try again." : "Mac is temporarily unavailable. Retry without changing your token.";
+            return;
+          }
+          localStorage.setItem("control_token", value);
+          location.reload();
+        } catch (_) {
+          message.textContent = "Connection timed out. Please retry.";
+        }
+      };
+      overlay.querySelector("#tokenInput").focus();
+    };
+    button.onclick = () => openConnectionPanel(openToken);
+  }
+  function updateHealth() {
+    if (healthRequest) return healthRequest;
+    healthRequest = checkHealth().finally(() => { healthRequest = null; });
+    return healthRequest;
+  }
+  async function checkHealth() {
+    const status = document.querySelector("#health");
+    if (!status) return;
+    const token = localStorage.getItem("control_token");
+    const showStatus = (state, text) => {
+      connectionState = state; lastConnectionCheck = new Date();
+      status.textContent = text; status.closest(".health").dataset.state = state;
+      refreshConnectionPanel();
+    };
+    if (!token) {
+      showStatus("missing", "Connect Mac");
+      return "missing";
+    }
+    try {
+      const response = await fetch("/api/health", { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
+      if (response.ok) {
+        const health = await response.json();
+        connectionPermission=health.permissions?.label ? `${health.permissions.label} · Runs on your Mac. macOS privacy permissions still apply.` : '';
+        showStatus("online", "Mac online");
+        return "online";
+      }
+      if (response.status === 401) {
+        showStatus("invalid", "Update token");
+        return "invalid";
+      }
+      showStatus("retry", "Reconnecting…");
+      return "retry";
+    } catch (_) {
+      showStatus("retry", "Reconnecting…");
+      return "retry";
+    }
+  }
+  updateHealth();
+  setInterval(updateHealth, 3000);
+  const labels = { queued: "Queued", running: "Running", succeeded: "Completed", failed: "Failed", stopped:"Stopped" };
+  const folderIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>';
+  function syncWorkspacePicker() {
+    const select = document.querySelector("#workspace");
+    let button = document.querySelector("#workspacePicker");
+    if (!select) return;
+    if (!button) {
+      button = document.createElement("span");
+      button.id = "workspacePicker";
+      document.querySelector('.chat-heading').prepend(button);
+    }
+    const name = projectName(select.value);
+    button.innerHTML = `${select.value === 'general' ? '' : folderIcon}<span>${escapeHtml(name)}</span>`;
+    button.title = select.value === 'general' ? 'General chat · no project selected' : select.value;
+    button.setAttribute("aria-label", `Project: ${name}`);
+    document.querySelector('.chat-heading').prepend(button);
+  }
+  function askText(title, placeholder) {
+    return new Promise((resolve) => {
+      const overlay = document.createElement("div");
+      overlay.style.cssText = "position:fixed;inset:0;background:#f7f7f5ed;display:grid;place-items:center;z-index:30;padding:18px";
+      overlay.innerHTML = `<form style="width:min(420px,100%);background:#fff;border:1px solid #e3e2dd;border-radius:16px;padding:22px;box-shadow:0 12px 40px #0002"><h2 style="margin:0 0 10px;font-size:18px">${escapeHtml(title)}</h2><input autofocus placeholder="${escapeHtml(placeholder)}" style="width:100%;padding:11px;border:1px solid #d3d1ca;border-radius:8px"><div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px"><button type="button" data-cancel style="padding:9px 12px;border:1px solid #d3d1ca;border-radius:8px;background:#fff">Cancel</button><button type="submit" style="padding:9px 12px;border:0;border-radius:8px;background:#2b2b29;color:#fff">Confirm</button></div></form>`;
+      document.body.appendChild(overlay);
+      const finish = (value) => { overlay.remove(); resolve(value); };
+      overlay.querySelector("[data-cancel]").onclick = () => finish("");
+      overlay.querySelector("form").onsubmit = (event) => { event.preventDefault(); finish(overlay.querySelector("input").value.trim()); };
+      overlay.querySelector("input").focus();
+    });
+  }
+  function currentStep(job) {
+    return stepForTurn(job.turns?.find(turn=>turn.state==='running') || job.turns?.find(turn=>turn.state==='queued') || job.turns?.at(-1) || job);
+  }
+  let taskView = localStorage.getItem('task_view') === 'recent' ? 'recent' : 'projects';
+  let latestJobs = [];
+  let activeSidebarMenu = null;
+  function setSidebarMenu(kind, id) {
+    activeSidebarMenu=kind?{kind,id}:null;
+    document.querySelectorAll('[data-actions],[data-project-menu]').forEach(button=>{
+      const match=kind==='chat'?button.dataset.actions===id:kind==='project'?button.dataset.projectMenu===id:false;
+      button.setAttribute('aria-expanded',String(match));
+    });
+  }
+  function restoreSidebarFocus(kind,id,pointerOpened) {
+    requestAnimationFrame(()=>{
+      if(document.querySelector('dialog[open]'))return;
+      const attribute=kind==='project'?'projectMenu':'actions';
+      const button=[...document.querySelectorAll('[data-project-menu],[data-actions]')].find(node=>node.dataset[attribute]===id);
+      if(!pointerOpened){button?.focus({preventScroll:true});return;}
+      const focused=document.activeElement;
+      // Polling may have replaced the original anchor. Clear the live node,
+      // including the parent summary Safari sometimes restores focus to.
+      if(focused===button || (kind==='project'&&focused===button?.closest('summary')))focused?.blur();
+    });
+  }
+  const readSavedList = (key) => { try { const value = JSON.parse(localStorage.getItem(key) || "[]"); return Array.isArray(value) ? value.filter((item) => typeof item === "string") : []; } catch (_) { return []; } };
+  const rememberedProjects = new Set(readSavedList("task_projects"));
+  let hiddenProjects = new Set();
+  let projectSettings = {};
+  const pendingProjectSettings = new Map();
+  let folderRenamePending=false;
+  async function renameProjectFolder(path,name,dialog) {
+    if(folderRenamePending||pendingProjectSettings.size)throw Error('Wait for the current project change to finish.');
+    folderRenamePending=true;conversationMutationEpoch++;
+    try {
+      const response=await fetch('/api/workspaces/rename-folder',{method:'POST',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},body:JSON.stringify({path,name})});
+      const data=await response.json();if(!response.ok)throw Error(data.error||'Could not rename folder.');
+      const remap=value=>value===path||value?.startsWith(path+'/')?data.path+value.slice(path.length):value;
+      for(const set of [rememberedProjects,hiddenProjects,expandedProjects]){const values=[...set].map(remap);set.clear();values.forEach(value=>set.add(value));}
+      projectSettings=Object.fromEntries(Object.entries(projectSettings).map(([key,value])=>[remap(key),key===path?{...value,name}:value]));
+      latestJobs=latestJobs.map(job=>({...job,workspace:remap(job.workspace)}));
+      lastWorkspaceData={...lastWorkspaceData,settings:projectSettings,hidden:[...hiddenProjects],workspaces:lastWorkspaceData.workspaces.map(item=>({...item,id:remap(item.id),name:item.id===path?name:item.name}))};
+      const select=document.querySelector('#workspace'),selected=remap(select.value);
+      for(const option of select.options){const old=option.value;option.value=remap(old);if(old===path)option.textContent=name;}
+      select.value=selected;localStorage.setItem('selected_workspace',selected);
+      localStorage.setItem('expanded_projects',JSON.stringify([...expandedProjects]));
+      localStorage.setItem('task_projects',JSON.stringify([...rememberedProjects]));
+      dialog.close();refreshProjectSettings();
+    } finally {folderRenamePending=false;conversationMutationEpoch++;}
+  }
+  function mergeProjectSettings(data) {
+    const settings={...(data.settings||{})};
+    for(const [path,values] of pendingProjectSettings)settings[path]={...(settings[path]||{}),...values};
+    return {...data,settings,workspaces:(data.workspaces||[]).map(item=>({...item,name:settings[item.id]?.name||item.name}))};
+  }
+  function refreshProjectSettings() {
+    lastWorkspaceData=mergeProjectSettings({...lastWorkspaceData,settings:projectSettings});
+    projectSettings=lastWorkspaceData.settings;
+    lastJobsSignature='';renderTaskList(latestJobs);syncWorkspacePicker();cacheDeletionState();
+  }
+  async function saveProjectSettings(path,values,dialog) {
+    if(pendingProjectSettings.has(path))return;
+    const previous=projectSettings[path];
+    const next={...(previous||{}),...values};
+    if('pinned' in values)next.pinned_at=values.pinned?(previous?.pinned_at||new Date().toISOString()):'';
+    conversationMutationEpoch++;pendingProjectSettings.set(path,next);
+    projectSettings={...projectSettings,[path]:next};dialog.close();refreshProjectSettings();
+    try {
+      const response=await fetch('/api/workspaces/update',{method:'POST',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},body:JSON.stringify({path,...values}),signal:AbortSignal.timeout(15000)});
+      const data=await response.json();if(!response.ok)throw Error(data.error||'Could not save project.');
+      conversationMutationEpoch++;pendingProjectSettings.delete(path);
+      projectSettings={...projectSettings,[path]:data.settings};
+    } catch(error) {
+      conversationMutationEpoch++;pendingProjectSettings.delete(path);
+      if(previous)projectSettings={...projectSettings,[path]:previous};else delete projectSettings[path];
+      lastWorkspaceData={...lastWorkspaceData,workspaces:lastWorkspaceData.workspaces.map(item=>item.id===path?{...item,name:previous?.name||path.split('/').pop()}:item)};
+      mutationError(`Project change not confirmed. Previous settings restored. ${error.message||'Please retry.'}`);
+    }
+    refreshProjectSettings();
+  }
+  const expandedProjects = new Set(readSavedList("expanded_projects"));
+  if(!localStorage.getItem('expanded_projects'))expandedProjects.add('general');
+  const projectName = (path) => !path || path === 'general' ? 'General' : projectSettings[path]?.name || path.split("/").filter(Boolean).pop();
+  const shortPath = (path) => path.replace(/^\/Users\/[^/]+\/Desktop\//, "Desktop/");
+  function selectWorkspace(path) {
+    const select = document.querySelector("#workspace");
+    if (!path || !select) return;
+    if (![...select.options].some((option) => option.value === path)) select.add(new Option(projectName(path), path));
+    select.value = path;
+    select.dispatchEvent(new Event("change"));
+    syncWorkspacePicker();
+  }
+  function openJob(job) {
+    selectedJobId = job.id;
+    sessionStorage.setItem("selected_job", selectedJobId);
+    lastJobsSignature = ""; lastMessageSignature = "";
+    setProvider(job.provider || "codex");
+    window.workspaceFeatures?.setProvider(job.provider || "codex", {model:job.model,effort:job.effort});
+    selectWorkspace(job.workspace);
+    if(job.cachedSummary) {document.querySelector('#messages').innerHTML='<div class="history-skeleton" role="status" aria-label="Loading conversation"><i></i><i></i><i></i></div>';document.querySelector('#chatTitle').textContent=job.title||'Chat';document.querySelector('#chatMeta').textContent='Loading…';}
+    else window.renderMessages(job);
+    sendError.hidden = true;
+    updateSendState();
+    renderTaskList(latestJobs);
+    saveWorkspaceSnapshot(latestJobs,lastWorkspaceData);
+    window.closeTaskSidebar?.();
+  }
+  function newConversation(path='general', keepImages=false, keepSidebar=false) {
+    if(pendingSubmission?.turn.state==='failed')pendingSubmission=null;
+    selectWorkspace(path);
+    selectedJobId = ""; sessionStorage.removeItem("selected_job");
+    lastJobsSignature = ""; lastMessageSignature = "";
+    const messages = document.querySelector("#messages");
+    messages.dataset.job = "";
+    messages.innerHTML = '<div class="welcome"><h3>What would you like to do?</h3><p>Choose an agent and start a conversation.</p></div>';
+    document.querySelector("#chatTitle").textContent = "New chat";
+    document.querySelector("#chatMeta").textContent = "";
+    document.querySelector("#chatMeta").className = "meta";
+    document.querySelector("#prompt").value = "";
+    if(!keepImages) window.workspaceFeatures?.clearImages();
+    resizeComposer();
+    renderTaskList(latestJobs);
+    sendError.hidden = true;
+    updateSendState();
+    saveWorkspaceSnapshot(latestJobs,lastWorkspaceData);
+    if(!keepSidebar){window.closeTaskSidebar?.();document.querySelector("#prompt").focus();}
+  }
+  function mutationError(message) {
+    let notice=document.querySelector('#mutationError');
+    if(!notice){notice=document.createElement('div');notice.id='mutationError';notice.setAttribute('role','alert');document.querySelector('.app').append(notice);}
+    notice.textContent=message;clearTimeout(notice.dismissTimer);notice.dismissTimer=setTimeout(()=>notice.remove(),10000);
+  }
+  function cacheDeletionState() {
+    snapshotSignature='';saveWorkspaceSnapshot(visibleJobs(latestJobs),lastWorkspaceData);
+    try{localStorage.setItem('deleted_chats',JSON.stringify({scope:cacheScope(),ids:[...confirmedDeletedChatIds]}));}catch(_){}
+  }
+  async function removeChatEverywhere(job,dialog) {
+    conversationMutationEpoch++;
+    deletedChatIds.add(job.id);
+    latestJobs=visibleJobs(latestJobs);
+    if(pendingSubmission?.job.id===job.id)pendingSubmission=null;
+    if(sessionStorage.getItem('pending_job')===job.id)sessionStorage.removeItem('pending_job');
+    dialog.close();
+    if(selectedJobId===job.id)newConversation('general',false,true);
+    lastJobsSignature='';renderTaskList(latestJobs);cacheDeletionState();
+    try{
+      const response=await fetch(`/api/jobs/${encodeURIComponent(job.id)}`,{method:'DELETE',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`},signal:AbortSignal.timeout(15000)});
+      // Already deleted on another device is also success.
+      if(!response.ok&&response.status!==404){const result=await response.json();throw Error(result.error||'Please retry.');}
+      conversationMutationEpoch++;confirmedDeletedChatIds.add(job.id);cacheDeletionState();
+    }catch(error){
+      conversationMutationEpoch++;deletedChatIds.delete(job.id);
+      if(!latestJobs.some(item=>item.id===job.id))latestJobs.push(job);
+      lastJobsSignature='';renderTaskList(latestJobs);cacheDeletionState();
+      mutationError(`Deletion not confirmed. Chat restored in the list. ${error.message||''}`);
+    }
+  }
+  async function toggleChatPin(job,dialog) {
+    const previous=job.pinned_at||'', next=previous?'':new Date().toISOString();
+    conversationMutationEpoch++;pendingChatPins.set(job.id,next);
+    latestJobs=visibleJobs(latestJobs);dialog.close();
+    lastJobsSignature='';renderTaskList(latestJobs);cacheDeletionState();
+    try {
+      const response=await fetch(`/api/jobs/${encodeURIComponent(job.id)}`,{method:'PATCH',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},body:JSON.stringify({pinned:Boolean(next)}),signal:AbortSignal.timeout(15000)});
+      const result=await response.json();if(!response.ok)throw Error(result.error||'Please retry.');
+      conversationMutationEpoch++;pendingChatPins.delete(job.id);
+      latestJobs=latestJobs.map(item=>item.id===job.id?{...item,pinned_at:result.pinned_at||''}:item);
+    } catch(error) {
+      conversationMutationEpoch++;pendingChatPins.delete(job.id);
+      latestJobs=latestJobs.map(item=>item.id===job.id?{...item,pinned_at:previous}:item);
+      mutationError(`Pin change not saved. ${error.message||'Please retry.'}`);
+    }
+    lastJobsSignature='';renderTaskList(latestJobs);cacheDeletionState();
+  }
+  async function renameChat(job,title,dialog) {
+    const previous=job.title||'';
+    conversationMutationEpoch++;job.title=title;
+    latestJobs=latestJobs.map(item=>item.id===job.id?{...item,title}:item);
+    dialog.close();lastJobsSignature='';lastMessageSignature='';renderTaskList(latestJobs);cacheDeletionState();
+    if(selectedJobId===job.id)window.renderMessages(job);
+    try {
+      const response=await fetch(`/api/jobs/${encodeURIComponent(job.id)}`,{method:'PATCH',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},body:JSON.stringify({title}),signal:AbortSignal.timeout(15000)});
+      const result=await response.json();if(!response.ok)throw Error(result.error||'Please retry.');
+      conversationMutationEpoch++;job.title=result.title;
+      latestJobs=latestJobs.map(item=>item.id===job.id?{...item,title:result.title}:item);
+    } catch(error) {
+      conversationMutationEpoch++;job.title=previous;
+      latestJobs=latestJobs.map(item=>item.id===job.id?{...item,title:previous}:item);
+      mutationError(`Rename not saved. The previous name was restored. ${error.message||'Please retry.'}`);
+    }
+    lastJobsSignature='';renderTaskList(latestJobs);cacheDeletionState();
+    if(selectedJobId===job.id)window.renderMessages(job);
+  }
+  function openChatActions(job, anchor) {
+    const pointerOpened=document.documentElement.dataset.sidebarInput!=='keyboard';
+    const dialog = document.createElement("dialog");
+    dialog.className = "project-dialog chat-actions-dialog";
+    dialog.setAttribute("aria-label", "Chat options");
+    dialog.innerHTML = '<header><h2>Chat options</h2><button type="button" aria-label="Close chat options"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header><div class="chat-action-content"></div>';
+    const content = dialog.querySelector(".chat-action-content");
+    const showMenu = () => {
+      dialog.classList.remove('rename-dialog');dialog.querySelector('h2').textContent='Chat options';dialog.setAttribute('aria-label','Chat options');
+      content.innerHTML = `<p class="project-hint" style="margin-bottom:14px;overflow-wrap:anywhere">${escapeHtml(job.title || "Chat")}</p><div class="action-list"><button type="button" data-pin>${chatPinIcon}<span>${job.pinned_at?'Unpin chat':'Pin chat'}</span></button><button type="button" data-rename><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg><span>Rename chat</span></button><button type="button" class="danger" data-delete ${["queued", "running"].includes(job.state) ? "disabled" : ""}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg><span>Delete chat</span></button></div>${["queued", "running"].includes(job.state) ? '<p class="project-hint">Wait for this run to finish before deleting it.</p>' : ''}`;
+      content.querySelector('[data-pin]').onclick=()=>{void toggleChatPin(job,dialog);};
+      content.querySelector("[data-rename]").onclick = () => showForm("rename");
+      content.querySelector("[data-delete]").onclick = () => showForm("delete");
+    };
+    const showForm = (action) => {
+      const rename = action === "rename";
+      dialog.classList.toggle('rename-dialog',rename);
+      dialog.querySelector('h2').textContent=rename?'Rename chat':'Delete chat';
+      dialog.setAttribute('aria-label',rename?'Rename chat':'Delete chat');
+      dialog.querySelector('header button').setAttribute('aria-label',rename?'Close rename chat':'Close delete chat');
+      content.innerHTML = `<form>${rename ? '<label for="chatRename">Chat name</label><input id="chatRename" maxlength="80" required autocomplete="off">' : '<p>Delete this chat from Projects and Recent?</p><p class="project-hint">The conversation is deleted everywhere in this web workspace. Project files, Git commits and CLI history stay on your Mac.</p>'}<p class="dialog-error" role="alert" hidden></p><div class="dialog-actions"><button type="button" data-cancel>Cancel</button><button type="submit" class="${rename ? "primary" : "danger"}">${rename ? "Save" : "Delete chat"}</button></div></form>`;
+      if (rename) { const input=content.querySelector("input");input.value=job.title||"";input.focus({preventScroll:true});input.setSelectionRange(0,0);input.scrollLeft=0; }
+      content.querySelector("[data-cancel]").onclick = () => dialog.close();
+      content.querySelector("form").onsubmit = async (event) => {
+        event.preventDefault();
+        if(!rename){void removeChatEverywhere(job,dialog);return;}
+        const title = content.querySelector("input").value.trim().slice(0,80);
+        if (!title) return;
+        void renameChat(job,title,dialog);
+      };
+    };
+    dialog.querySelector("header button").onclick = () => dialog.close();
+    dialog.onclick = (event) => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } };
+    setSidebarMenu('chat',job.id);
+    dialog.onclose = () => {dialog.remove();setSidebarMenu(null);restoreSidebarFocus('chat',job.id,pointerOpened);};
+    document.body.append(dialog); showMenu(); dialog.showModal();
+  }
+  function renderTaskList(jobs) {
+    jobs=visibleJobs(jobs);
+    const search = document.querySelector("#taskSearch")?.value.trim().toLowerCase() || "";
+    const signature = JSON.stringify([taskView, search, selectedJobId, activeSidebarMenu, [...rememberedProjects], [...hiddenProjects], projectSettings, jobs.map((job) => [job.id, job.title, job.workspace, job.updated_at || job.created_at, job.provider, job.state, currentStep(job), job.pinned_at])]);
+    if (signature === lastJobsSignature) return;
+    lastJobsSignature = signature;
+    document.querySelectorAll("[data-view]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.view === taskView)));
+    const tasks = document.querySelector("#tasks");
+    const sorted = jobs.slice().sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
+    const matches = (job) => `${job.title || job.prompt || ""} ${job.workspace || ""} ${projectName(job.workspace)} ${job.provider || ""}`.toLowerCase().includes(search);
+    const taskHTML = (job, showProject) => {
+      const step = ["running", "queued"].includes(job.state) ? `<span>${escapeHtml(currentStep(job))}</span>` : "";
+      const providerName = job.provider === "claude" ? "Claude" : job.provider === "codex" ? "Codex" : job.provider || "Agent";
+      const badge = `<span class="provider-tag ${job.provider === "claude" ? "claude" : job.provider === "codex" ? "codex" : ""}">${providerIcons[job.provider] || ""}${escapeHtml(providerName)}</span>`;
+      return `<div class="task-row ${job.id === selectedJobId ? "selected" : ""}"><button class="task" data-id="${escapeHtml(job.id)}"><i class="task-dot ${escapeHtml(job.state)}"></i><span><b class="chat-row-title"><span>${escapeHtml(job.title || `${job.provider || job.command} task`)}</span>${job.pinned_at?`<span class="chat-pin" aria-label="Pinned" title="Pinned in Recent">${chatPinIcon}</span>`:''}</b>${showProject ? `<span class="task-project" title="${escapeHtml(job.workspace || "")}">${escapeHtml(projectName(job.workspace))}</span>` : ""}<span class="task-detail">${badge}<span class="state-tag ${escapeHtml(job.state)}">${escapeHtml(labels[job.state] || job.state)}</span>${step}</span></span></button><button type="button" class="task-menu-button" data-actions="${escapeHtml(job.id)}" aria-label="Chat options: ${escapeHtml(job.title || 'Chat')}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></div>`;
+    };
+    if (taskView === "recent") {
+      let previousDay = "";
+      const matching=sorted.filter(matches);
+      const pinned=matching.filter(job=>job.pinned_at).sort((a,b)=>String(a.pinned_at).localeCompare(String(b.pinned_at))||a.id.localeCompare(b.id));
+      const pinnedHTML=pinned.length?`<div class="task-date pinned-heading">${chatPinIcon}<span>Pinned</span></div>${pinned.map(job=>taskHTML(job,true)).join('')}`:'';
+      tasks.innerHTML = pinnedHTML + matching.filter(job=>!job.pinned_at).map((job) => {
+        const date = new Date(job.updated_at || job.created_at);
+        const today = new Date(); const yesterday = new Date(); yesterday.setDate(today.getDate() - 1);
+        const day = Number.isNaN(date.getTime()) ? "Earlier" : date.toDateString() === today.toDateString() ? "Today" : date.toDateString() === yesterday.toDateString() ? "Yesterday" : date.toLocaleDateString("en-US");
+        const heading = day !== previousDay ? `<div class="task-date">${escapeHtml(day)}</div>` : "";
+        previousDay = day;
+        return heading + taskHTML(job, true);
+      }).join("") || '<p class="empty-tasks">No matching chats</p>';
+    } else {
+      const groups = new Map([['general', []]]);
+      sorted.forEach((job) => { const path = job.workspace || 'general'; if(hiddenProjects.has(path))return; if (!groups.has(path)) groups.set(path, []); groups.get(path).push(job); });
+      rememberedProjects.forEach((path) => { if (path.startsWith('/') && !hiddenProjects.has(path) && !groups.has(path)) groups.set(path, []); });
+      const ordered=[...groups].sort(([a],[b])=>a==='general'?-1:b==='general'?1:Number(Boolean(projectSettings[b]?.pinned))-Number(Boolean(projectSettings[a]?.pinned)) || (projectSettings[a]?.pinned&&projectSettings[b]?.pinned ? projectSettings[a].pinned_at.localeCompare(projectSettings[b].pinned_at):0));
+      tasks.innerHTML = ordered.map(([path, items]) => {
+        const pathMatches = `${path} ${projectName(path)}`.toLowerCase().includes(search);
+        const shown = pathMatches ? items : items.filter(matches);
+        if (search && !pathMatches && !shown.length) return "";
+        const running = items.filter((job) => ["running", "queued"].includes(job.state)).length;
+        const pinned=projectSettings[path]?.pinned;
+        return `<details class="project-group" data-path="${escapeHtml(path)}" ${expandedProjects.has(path) || search ? "open" : ""}><summary title="${escapeHtml(path)}">${folderIcon}<span class="project-heading"><b>${escapeHtml(projectName(path))}${pinned?'<span class="project-pin" aria-label="Pinned"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m16 3 5 5-4 1-4 5v4l-3-3-6 6 6-6-3-3h4l5-4z"/></svg></span>':''}</b><small>${path==='general'?'Questions without a project':escapeHtml(shortPath(path))}</small></span><span class="project-count">${running ? `${running} Running · ` : ""}${items.length}</span><button type="button" class="project-menu-button" data-project-menu="${escapeHtml(path)}" aria-haspopup="dialog" aria-label="Project options: ${escapeHtml(projectName(path))}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></summary><div class="project-threads">${shown.map((job) => taskHTML(job, false)).join("") || '<p class="empty-tasks">No chats yet</p>'}</div></details>`;
+      }).join("") || '<p class="empty-tasks">Choose a folder to start your first project.</p>';
+      tasks.querySelectorAll(".project-group").forEach((group) => {
+        group.addEventListener("toggle", () => {
+          if (search || !group.isConnected) return;
+          if (group.open) expandedProjects.add(group.dataset.path); else expandedProjects.delete(group.dataset.path);
+          localStorage.setItem("expanded_projects", JSON.stringify([...expandedProjects]));
+        });
+      });
+      tasks.querySelectorAll('[data-project-menu]').forEach(button=>{button.onclick=event=>{event.preventDefault();event.stopPropagation();openProjectActions(button.dataset.projectMenu,button);};});
+    }
+    tasks.querySelectorAll("[data-id]").forEach((button) => {
+      const job = jobs.find((item) => item.id === button.dataset.id);
+      button.onclick = () => openJob(job);
+    });
+    tasks.querySelectorAll("[data-actions]").forEach((button) => { button.onclick = () => openChatActions(latestJobs.find((job) => job.id === button.dataset.actions),button); });
+    if(activeSidebarMenu)setSidebarMenu(activeSidebarMenu.kind,activeSidebarMenu.id);
+  }
+  document.querySelectorAll("[data-view]").forEach((button) => { button.onclick = () => { taskView = button.dataset.view; localStorage.setItem("task_view", taskView); renderTaskList(latestJobs); }; });
+  document.querySelector("#taskSearch")?.addEventListener("input", () => renderTaskList(latestJobs));
+  document.querySelector("#newConversation")?.addEventListener("click", () => newConversation());
+  const openProject = document.createElement("button");
+  openProject.className = "project-new";
+  openProject.textContent = "Open project…";
+  openProject.id = 'openProject';
+  openProject.onclick = () => window.workspaceFeatures.openFolders({current:'',recent:[...rememberedProjects].filter(path=>!hiddenProjects.has(path)),onChoose:(workspace)=>{
+    rememberedProjects.add(workspace.id);hiddenProjects.delete(workspace.id);expandedProjects.add(workspace.id);
+    localStorage.setItem('expanded_projects',JSON.stringify([...expandedProjects]));
+    taskView='projects';lastJobsSignature='';renderTaskList(latestJobs);
+    requestAnimationFrame(()=>[...document.querySelectorAll('.project-group')].find(group=>group.dataset.path===workspace.id)?.scrollIntoView({block:'nearest'}));
+    // Adding a project leaves the current conversation and draft untouched.
+  }});
+  document.querySelector("#sidebar")?.appendChild(openProject);
+  function openProjectActions(path,anchor) {
+    const dialog=document.createElement('dialog');dialog.className='project-options';dialog.setAttribute('aria-label','Project options');
+    // Repositioning a tall menu can put an item underneath a stationary cursor.
+    // Do not paint hover until the user actually moves the mouse in the menu.
+    dialog.addEventListener('pointermove',event=>{if(event.pointerType==='mouse'&&(event.movementX||event.movementY))dialog.dataset.hoverReady='true';});
+    dialog.addEventListener('pointerleave',()=>{delete dialog.dataset.hoverReady;});
+    const pinned=Boolean(projectSettings[path]?.pinned),running=latestJobs.some(job=>job.workspace===path&&['queued','running'].includes(job.state));
+    const icon=paths=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+    dialog.innerHTML=`<p class="project-options-title">${escapeHtml(projectName(path))}</p><button type="button" data-new>${icon('<path d="M12 5v14M5 12h14"/>')}<span>New chat</span></button>${path==='general'?'':`<button type="button" data-rename>${icon('<path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/>')}<span>Rename</span></button><button type="button" data-pin>${icon('<path d="m16 3 5 5-4 1-4 5v4l-3-3-6 6 6-6-3-3h4l5-4z"/>')}<span>${pinned?'Unpin':'Pin to top'}</span></button><div class="project-menu-divider" role="separator"></div><button type="button" class="danger" data-remove ${running?'disabled title="Wait for running chats to finish"':''}>${icon('<path d="M5 12h14"/>')}<span>Remove project</span></button>`}<p class="dialog-error" hidden></p>`;
+    const rect=anchor.getBoundingClientRect(),pointerOpened=document.documentElement.dataset.sidebarInput!=='keyboard';
+    // A tap opens the menu without suggesting that its first action is selected.
+    // Tab can still move from the title to the first enabled action.
+    if(pointerOpened){const title=dialog.querySelector('.project-options-title');title.tabIndex=-1;title.setAttribute('autofocus','');}
+    setSidebarMenu('project',path);
+    document.body.append(dialog);dialog.showModal();
+    const position=()=>{if(dialog.classList.contains('rename-dialog'))return;dialog.style.left=`${Math.max(8,Math.min(rect.right-dialog.offsetWidth,window.innerWidth-dialog.offsetWidth-8))}px`;dialog.style.top=`${Math.max(8,Math.min(rect.bottom+4,window.innerHeight-dialog.offsetHeight-8))}px`;};position();
+    dialog.onclose=()=>{dialog.remove();setSidebarMenu(null);restoreSidebarFocus('project',path,pointerOpened);};
+    dialog.onclick=event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();}};
+    dialog.querySelector('[data-new]').onclick=()=>{dialog.close();newConversation(path);};
+    if(path!=='general'){
+      const gitButton=document.createElement('button');gitButton.type='button';
+      gitButton.innerHTML=icon('<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 8v8m12-8a10 10 0 0 1-10 10"/>')+'<span>Git setup</span>';
+      dialog.querySelector('[data-new]').after(gitButton);gitButton.onclick=()=>{dialog.close();openGitSetup(path);};
+      const pushButton=document.createElement('button');pushButton.type='button';pushButton.disabled=running;
+      pushButton.innerHTML=icon('<path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/>')+'<span>Push commits</span>';
+      pushButton.title=running?'Wait for project tasks to finish':'Review repository, branch and commits before pushing';
+      gitButton.after(pushButton);pushButton.onclick=()=>{dialog.close();openPushDialog(path);};
+    }
+    const save=values=>saveProjectSettings(path,values,dialog);
+    const failure=error=>{const node=dialog.querySelector('.dialog-error');node.textContent=error.message;node.hidden=false;position();};
+    dialog.querySelector('[data-pin]')?.addEventListener('click',async event=>{event.currentTarget.disabled=true;try{await save({pinned:!pinned});}catch(error){failure(error);dialog.querySelector('[data-pin]').disabled=false;}});
+    dialog.querySelector('[data-remove]')?.addEventListener('click',()=>{dialog.close();removeProject(path);});
+    const renameAction=dialog.querySelector('[data-rename]');
+    if(renameAction){
+      const folderAction=document.createElement('button');folderAction.type='button';folderAction.innerHTML=folderIcon+'<span>Rename folder</span>';
+      const renameBlocked=lastWorkspaceData.workspaces.find(item=>item.id===path)?.rename_blocked;
+      folderAction.disabled=Boolean(renameBlocked)||running||folderRenamePending||pendingProjectSettings.size>0;
+      renameAction.after(folderAction);
+      if(renameBlocked){folderAction.title=renameBlocked;const note=document.createElement('p');note.className='project-menu-note';note.textContent=renameBlocked;folderAction.after(note);}
+      folderAction.onclick=()=>{
+        dialog.className='project-dialog rename-dialog';dialog.style.left='';dialog.style.top='';dialog.setAttribute('aria-label','Rename folder');
+        dialog.innerHTML='<header><h2>Rename folder</h2></header><form><label for="folderName">Mac folder name</label><input id="folderName" required maxlength="255" autocomplete="off"><p class="project-hint">Renames the actual folder on your Mac and updates this app’s chat paths. Other apps and scripts may need their paths updated.</p><p class="project-hint folder-path"></p><p class="dialog-error" role="alert" hidden></p><div class="dialog-actions"><button type="button" data-cancel>Cancel</button><button type="submit" class="primary">Rename folder</button></div></form>';
+        dialog.querySelector('.folder-path').textContent=path;dialog.querySelector('input').value=path.split('/').pop();
+        dialog.querySelector('[data-cancel]').onclick=()=>dialog.close();
+        dialog.querySelector('form').onsubmit=async event=>{event.preventDefault();const button=dialog.querySelector('[type=submit]');button.disabled=true;button.textContent='Renaming…';try{await renameProjectFolder(path,dialog.querySelector('input').value,dialog);}catch(error){failure(error);button.disabled=false;button.textContent='Rename folder';}};
+        dialog.querySelector('input').focus();
+      };
+    }
+    if(renameAction){renameAction.querySelector('span').textContent='Rename display name';renameAction.disabled=pendingProjectSettings.has(path);}
+    const pinAction=dialog.querySelector('[data-pin]');if(pinAction)pinAction.disabled=pendingProjectSettings.has(path);
+    dialog.querySelector('[data-rename]')?.addEventListener('click',()=>{
+      dialog.className='project-dialog rename-dialog';dialog.style.left='';dialog.style.top='';dialog.setAttribute('aria-label','Rename project');dialog.innerHTML='<header><h2>Rename project</h2><button type="button" aria-label="Close rename project"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header><form><label for="projectDisplayName">Project name</label><input id="projectDisplayName" maxlength="80" required autocomplete="off"><p class="project-hint">Only the display name changes. Your folder stays the same.</p><p class="dialog-error" role="alert" hidden></p><div class="dialog-actions"><button type="button" data-cancel>Cancel</button><button type="submit" class="primary">Save</button></div></form>';
+      dialog.setAttribute('aria-label','Rename display name');
+      dialog.querySelector('h2').textContent='Rename display name';
+      dialog.querySelector('label').textContent='Display name';
+      dialog.querySelector('.project-hint').textContent='Changes the name in this app only. The Mac folder name and path stay unchanged.';
+      dialog.querySelector('header button').onclick=()=>dialog.close();
+      dialog.querySelector('input').value=projectName(path);dialog.querySelector('[data-cancel]').onclick=()=>dialog.close();position();dialog.querySelector('input').focus();dialog.querySelector('input').select();
+      dialog.querySelector('form').onsubmit=async event=>{event.preventDefault();const button=dialog.querySelector('[type=submit]');button.disabled=true;try{await save({name:dialog.querySelector('input').value.trim()});}catch(error){failure(error);button.disabled=false;}};
+    });
+    position();
+  }
+  function removeProject(path) {
+    const dialog=document.createElement('dialog');dialog.className='project-dialog';dialog.setAttribute('aria-label','Remove project');
+    dialog.innerHTML=`<h2>Remove ${escapeHtml(projectName(path))}?</h2><p class="project-hint">Remove this project and delete its chats from both Projects and Recent. Your Mac files, Git commits and CLI history are not deleted.</p><p class="dialog-error" hidden></p><div class="dialog-actions"><button type="button" data-cancel>Cancel</button><button type="button" data-remove>Remove project & chats</button></div>`;
+    dialog.querySelector('[data-cancel]').onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();
+    dialog.querySelector('[data-remove]').onclick=async()=>{
+      const button=dialog.querySelector('[data-remove]');button.disabled=true;
+      const removed=latestJobs.filter(job=>job.workspace===path);
+      removed.forEach(job=>deletedChatIds.add(job.id));latestJobs=visibleJobs(latestJobs);
+      if(removed.some(job=>job.id===selectedJobId))newConversation('general',false,true);
+      conversationMutationEpoch++;removingProjects.add(path);hiddenProjects.add(path);rememberedProjects.delete(path);
+      lastWorkspaceData={...lastWorkspaceData,hidden:[...hiddenProjects],workspaces:lastWorkspaceData.workspaces.filter(item=>item.id!==path)};
+      dialog.close();lastJobsSignature='';renderTaskList(latestJobs);cacheDeletionState();
+      try {const response=await fetch('/api/workspaces/remove',{method:'POST',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},body:JSON.stringify({path,delete_chats:true}),signal:AbortSignal.timeout(15000)});const data=await response.json();if(!response.ok)throw Error(data.error);conversationMutationEpoch++;removed.forEach(job=>confirmedDeletedChatIds.add(job.id));removingProjects.delete(path);cacheDeletionState();}
+      catch(error){conversationMutationEpoch++;removed.forEach(job=>{deletedChatIds.delete(job.id);if(!latestJobs.some(item=>item.id===job.id))latestJobs.push(job);});removingProjects.delete(path);hiddenProjects.delete(path);rememberedProjects.add(path);lastWorkspaceData={...lastWorkspaceData,hidden:[...hiddenProjects],workspaces:[...lastWorkspaceData.workspaces,{id:path,name:projectName(path)}]};lastJobsSignature='';renderTaskList(latestJobs);cacheDeletionState();mutationError(`Removal not confirmed. Project restored. ${error.message||''}`);}
+    };document.body.append(dialog);dialog.showModal();
+  }
+  function openGitSetup(workspace) {
+    if(!workspace||workspace==='general'||document.querySelector('.git-setup'))return;
+    const dialog=document.createElement('dialog');dialog.className='project-dialog push-dialog git-setup';dialog.setAttribute('aria-label','Git setup');
+    dialog.innerHTML='<header><div><h2>Git & GitHub</h2><p class="git-subtitle">Version history, then cloud backup.</p></div></header><div class="git-setup-body"><p class="project-hint" role="status">Checking project…</p></div><p class="dialog-error" role="alert" hidden></p><footer class="dialog-actions"><button type="button" data-close>Done</button></footer>';
+    const body=dialog.querySelector('.git-setup-body'),error=dialog.querySelector('.dialog-error'),close=dialog.querySelector('[data-close]');let busy=false;
+    const request=async(action,values={})=>{
+      if(busy)return;busy=true;error.hidden=true;close.disabled=true;body.querySelectorAll('button').forEach(b=>b.disabled=true);
+      try{const response=await fetch('/api/git/setup',{method:'POST',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},body:JSON.stringify({workspace,action,...values}),signal:AbortSignal.timeout(45000)});const state=await response.json();if(!response.ok)throw Error(state.error||'Git setup failed.');render(state);}
+      catch(reason){error.textContent=reason.message;error.hidden=false;if(!body.querySelector('section'))body.innerHTML='<p class="project-hint">Could not load project settings.</p><button type="button" data-retry>Try again</button>';body.querySelector('[data-retry]')?.addEventListener('click',()=>request('status'));}
+      finally{busy=false;close.disabled=false;body.querySelectorAll('button').forEach(b=>b.disabled=false);}
+    };
+    const render=state=>{
+      if(!dialog.isConnected)return;
+      const current=!state.is_git?0:!state.name||!state.email||!state.has_commit?1:!state.remotes.length?2:3;
+      const completed=[Boolean(state.is_git),Boolean(state.has_commit),Boolean(state.remotes?.length)];
+      body.innerHTML=`<div class="git-project"><strong>${escapeHtml(projectName(workspace))}</strong><span class="git-root">${escapeHtml(state.root)}</span></div><ol class="git-steps" aria-label="Setup progress">${['Local Git','Commit','GitHub'].map((name,index)=>`<li class="${completed[index]?'done':current===index?'current':''}"><span>${completed[index]?'✓':index+1}</span>${name}</li>`).join('')}</ol>`;
+      const help='<details class="git-help"><summary>When should I add .gitignore?</summary><p>It excludes local secrets and generated files from new commits: .env, virtual environments, dependencies and caches.</p><p><strong>Existing Mac project:</strong> keep the GitHub repository empty. Add or review .gitignore locally before the first commit.</p><p><strong>Starting on GitHub:</strong> choose a language template, then clone that repository to your Mac.</p><p>Ignore rules do not remove files already tracked by Git. .gitignore itself should normally be committed.</p></details>';
+      if(!state.is_git){
+        body.innerHTML+=`<section class="git-card"><h3>Start local version history</h3><p class="project-hint">Create a repository on branch <strong>main</strong>. Your files stay on this Mac.</p><div class="git-fact"><span>.gitignore</span><strong>${state.ignore_exists?'Existing rules preserved':'Default rules will be added'}</strong></div><button type="button" class="primary" data-init>Initialize Git</button></section>${help}<p class="git-footnote">No files are committed or uploaded by this step.</p>`;
+        body.querySelector('[data-init]').onclick=()=>request('init');return;
+      }
+      body.innerHTML+=`<div class="git-facts"><div class="git-fact"><span>Branch</span><strong>${escapeHtml(state.branch||'Detached HEAD')}</strong></div><div class="git-fact"><span>History</span><strong>${state.has_commit?'Commits saved':'First commit needed'}</strong></div><div class="git-fact"><span>.gitignore</span><strong>${state.ignore_exists?'Present · review rules':'Missing · add before commit'}</strong></div></div>`;
+      if(state.in_parent){body.innerHTML+='<p class="project-hint">This folder belongs to the parent repository shown above. Open that root folder to change its Git settings.</p>';return;}
+      if(!state.name||!state.email){
+        body.innerHTML+='<section class="git-card"><h3>Who is making the commits?</h3><form data-identity><label>Name<input name="name" required maxlength="254" autocomplete="name"></label><label>Email<input name="email" type="email" required maxlength="254" autocomplete="email"></label><p class="project-hint">This repository only. A GitHub no-reply email is fine.</p><button type="submit" class="primary">Save author</button></form></section>';
+      }
+      if(!state.has_commit){body.innerHTML+='<section class="git-card"><h3>Prepare the first commit</h3><p class="project-hint">Have Codex review files, ignore rules and tests before recording the first version.</p><button type="button" data-prepare>Draft a request to Codex</button></section>';}
+      if(!state.remotes.length){
+        body.innerHTML+=`<details class="git-connect" ${current===2?'open':''}><summary>Connect GitHub <span>Optional</span></summary><section class="git-card"><div class="git-fact"><span>Suggested name</span><strong>${escapeHtml(state.suggested_name)}</strong></div><a class="git-create-link" href="https://github.com/new" target="_blank" rel="noopener noreferrer">Create empty repository ↗</a><div class="git-options"><div><span>Visibility</span><b>Private recommended</b></div><div><span>README</span><b>Off</b></div><div><span>.gitignore template</span><b>None</b></div><div><span>License</span><b>None</b></div></div><form data-connect><label>Repository URL<input name="url" type="text" required placeholder="https://github.com/you/project.git" autocomplete="off" autocapitalize="none" spellcheck="false"></label><button type="submit" class="primary">Check & connect</button></form><p class="git-footnote">Uses your Mac’s Git credentials. Connecting does not upload files.</p></section></details>`;
+      }else{
+        body.innerHTML+=`<section class="git-card"><h3>Remote configured</h3>${state.remotes.map(remote=>`<div class="git-remote"><strong>${escapeHtml(remote.name)}</strong><span>${escapeHtml(remote.url)}</span></div>`).join('')}<p class="git-footnote">Push checks access and branch history again before uploading.</p>${state.has_commit?'<button type="button" class="primary" data-preview>Review push</button>':''}</section>`;
+      }
+      body.innerHTML+=help;
+      // innerHTML appends recreate elements: bind forms after the complete render.
+      const identity=body.querySelector('[data-identity]');if(identity){identity.elements.name.value=state.name;identity.elements.email.value=state.email;identity.onsubmit=event=>{event.preventDefault();request('identity',{name:identity.elements.name.value,email:identity.elements.email.value});};}
+      const connect=body.querySelector('[data-connect]');if(connect)connect.onsubmit=event=>{event.preventDefault();request('connect',{url:connect.elements.url.value.trim()});};
+      body.querySelector('[data-preview]')?.addEventListener('click',()=>{dialog.close();dialog.remove();openPushDialog(workspace);});
+      body.querySelector('[data-prepare]')?.addEventListener('click',()=>{dialog.close();newConversation(workspace);setProvider('codex');promptInput.value='请检查这个项目的 Git 状态和 .gitignore，排除密钥、环境文件、依赖、缓存以及不适合提交的大文件。检查已有改动，运行相关测试；没有阻碍时，仅暂存确认属于这个项目的文件并创建首次本地 commit。不要 push，也不要修改 GitHub 仓库。';resizeComposer();updateSendState();promptInput.focus();});
+    };
+    close.onclick=()=>{if(!busy)dialog.close();};dialog.oncancel=event=>{if(busy)event.preventDefault();};dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();request('status');
+  }
+  function openPushDialog(workspace) {
+    if(!workspace||workspace==='general'||document.querySelector('.push-dialog'))return;
+    const dialog=document.createElement('dialog');dialog.className='project-dialog push-dialog';dialog.setAttribute('aria-label','Push commits');
+    dialog.innerHTML='<header><h2>Push commits</h2></header><div class="push-body"></div><p class="dialog-error" role="alert" hidden></p><div class="dialog-actions"><button type="button" data-close>Cancel</button><button type="button" data-check>Check again</button><button type="button" class="primary" data-push disabled>Push</button></div>';
+    const body=dialog.querySelector('.push-body'),error=dialog.querySelector('.dialog-error'),push=dialog.querySelector('[data-push]'),check=dialog.querySelector('[data-check]'),close=dialog.querySelector('[data-close]');
+    let plan=null,busy=false;
+    const request=async(path,payload)=>{const response=await fetch(path,{method:'POST',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},body:JSON.stringify({workspace,...payload}),signal:AbortSignal.timeout(120000)});const data=await response.json();if(!response.ok)throw Error(data.error||'Git operation failed.');return data;};
+    const preview=async()=>{
+      plan=null;push.disabled=true;check.disabled=true;error.hidden=true;body.innerHTML='<p class="project-hint" role="status">Checking repository, branch and remote…</p>';
+      try {const data=await request('/api/git/preview-push',{});if(!dialog.isConnected)return;plan=data;
+        body.innerHTML=`<dl><dt>Repository</dt><dd>${escapeHtml(data.root)}</dd><dt>Local branch</dt><dd>${escapeHtml(data.branch)}</dd><dt>Remote</dt><dd>${escapeHtml(data.remote)} · ${escapeHtml(data.destination)}</dd><dt>Target branch</dt><dd>${escapeHtml(data.target)}${data.new_branch?' · new branch':''}</dd><dt>Commits</dt><dd>${data.count} to push · ${escapeHtml(data.head.slice(0,8))}</dd></dl>${data.protected_name?'<p class="project-hint">You are pushing directly to the main branch. Repository branch protection still applies.</p>':''}<ol class="push-commits">${data.commits.map(commit=>`<li>${escapeHtml(commit)}</li>`).join('')}</ol><p class="project-hint">${data.count?'Push publishes these committed changes only. It does not commit files or merge branches.':'Already up to date.'}</p>`;
+        push.disabled=!data.count;push.textContent='Confirm push';
+      }catch(reason){body.innerHTML='<button type="button" data-setup>Open Git setup</button>';body.querySelector('[data-setup]').onclick=()=>{dialog.close();dialog.remove();openGitSetup(workspace);};error.textContent=reason.message;error.hidden=false;}finally{check.disabled=false;}
+    };
+    push.onclick=async()=>{if(!plan||busy)return;busy=true;push.disabled=true;check.disabled=true;close.disabled=true;push.textContent='Pushing…';error.hidden=true;
+      try {const result=await request('/api/git/push',{token:plan.token});body.innerHTML=`<p role="status">${escapeHtml(result.message)}</p>`;push.hidden=true;check.hidden=true;close.textContent='Done';}
+      catch(reason){error.textContent=`${reason.message} Check again to verify the remote before retrying.`;error.hidden=false;push.textContent='Confirm push';}
+      finally{plan=null;busy=false;close.disabled=false;check.disabled=false;}
+    };
+    check.onclick=preview;close.onclick=()=>{if(!busy)dialog.close();};dialog.oncancel=event=>{if(busy)event.preventDefault();};dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();preview();
+  }
+  async function decorate() {
+    if(folderRenamePending)return;
+    const requestEpoch=conversationMutationEpoch;
+    const token = localStorage.getItem("control_token");
+    if (!token) return;
+    const headers={Authorization:`Bearer ${token}`};
+    const workspaceRequest=fetch('/api/workspaces',{headers,signal:AbortSignal.timeout(15000)}).then(async response=>response.ok?await response.json():null).catch(()=>null);
+    const response = await fetch("/api/jobs", { headers,signal:AbortSignal.timeout(15000) });
+    if (!response.ok) {if(response.status===401)localStorage.removeItem('workspace_snapshot');return;}
+    const payload = await response.json();
+    if(requestEpoch!==conversationMutationEpoch)return;
+    lastSuccessfulPoll = Date.now();
+    if (payload.server_time) serverClockOffset = Date.parse(payload.server_time) - Date.now();
+    const jobs = visibleJobs(mergePending(payload.jobs || []));
+    latestJobs = jobs;
+    renderTaskList(jobs);
+    const immediate=jobs.find(job=>job.id===selectedJobId);
+    if(immediate)window.renderMessages(immediate);
+    else if(!selectedJobId){document.querySelector('#messages').innerHTML='<div class="welcome"><h3>What would you like to do?</h3><p>Ask a question here, or open a project from the sidebar.</p></div>';}
+    document.querySelector('#historySync')?.remove();
+    const workspaceData=mergeProjectSettings(await workspaceRequest || lastWorkspaceData);
+    if(requestEpoch!==conversationMutationEpoch)return;
+    lastWorkspaceData=workspaceData;
+    hiddenProjects=new Set([...(workspaceData.hidden||[]),...removingProjects]);
+    projectSettings=workspaceData.settings||{};
+    rememberedProjects.clear();(workspaceData.workspaces||[]).forEach(item=>rememberedProjects.add(item.id));
+    renderTaskList(jobs);
+    const selectedJob = jobs.find((job) => job.id === selectedJobId);
+    if (selectedJob) {
+      // Polling updates history only. The composer owns the next reply's model.
+      // A pending chat receiving its server ID is not a user switching chats.
+      window.renderMessages(selectedJob);
+    }
+    updateSendState();
+    const workspaceSelect = document.querySelector("#workspace");
+    if (workspaceSelect && !workspaceSelect.dataset.loaded) {
+      const previous = selectedJob?.workspace || 'general';
+      workspaceSelect.replaceChildren(new Option('General','general'),...(workspaceData.workspaces || []).map((item) => new Option(item.name, item.id)));
+      if(![...workspaceSelect.options].some(option=>option.value===previous))workspaceSelect.add(new Option(projectName(previous),previous));
+      if ([...workspaceSelect.options].some((option) => option.value === previous)) workspaceSelect.value = previous;
+      workspaceSelect.onchange = () => {
+        localStorage.setItem("selected_workspace", workspaceSelect.value);
+        syncWorkspacePicker(); renderTaskList(latestJobs);
+      };
+      workspaceSelect.dataset.loaded = "1";
+      syncWorkspacePicker();
+    }
+    const pendingJob = sessionStorage.getItem("pending_job");
+    const pending = jobs.find((job) => job.id === pendingJob);
+    if (pending) {
+      sessionStorage.removeItem("pending_job");
+      openJob(pending);
+    }
+    document.querySelector("#commit-workspace")?.remove();
+    document.querySelector('#composerPush')?.remove();
+    document.querySelector('#new-workspace')?.remove();
+    syncWorkspacePicker();
+    saveWorkspaceSnapshot(jobs,workspaceData);
+    document.querySelectorAll(".log").forEach((log) => {
+      if (log.dataset.formatted) return;
+      const raw = log.textContent || "";
+      if (!raw.includes('"item"') && !raw.includes('"type":"thread')) return;
+      const blocks = [];
+      raw.split("\n").forEach((line) => {
+        if (!line.trim()) return;
+        try {
+          const event = JSON.parse(line);
+          const item = event.item || {};
+          if (item.type === "agent_message") blocks.push(`Reply\n${item.text || ""}`);
+          else if (item.type === "command_execution") blocks.push(`Running command\n$ ${item.command || ""}`);
+          else if (item.type === "command_execution_output") blocks.push(`Output\n${item.aggregated_output || ""}`);
+          else if (item.type === "error") blocks.push(`Notice\n${item.message || ""}`);
+        } catch (_) {
+          if (line.trim()) blocks.push(line);
+        }
+      });
+      if (blocks.length) log.textContent = blocks.join("\n\n");
+      log.dataset.formatted = "1";
+    });
+  }
+  let polling = false;
+  let lastWorkspaceData={workspaces:[],hidden:[],settings:{}};
+  let snapshotSignature='';
+  const cacheScope=()=>{let hash=2166136261;for(const char of localStorage.getItem('control_token')||'')hash=Math.imul(hash^char.charCodeAt(0),16777619);return hash>>>0;};
+  function saveWorkspaceSnapshot(jobs,workspaces) {
+    const signature=JSON.stringify([selectedJobId,workspaces,jobs.map(job=>[job.id,job.title,job.updated_at,job.state,job.turns?.length])]);
+    if(signature===snapshotSignature)return;snapshotSignature=signature;
+    const compact=jobs.map(job=>{const {turns,output,...meta}=job;return {...meta,cachedSummary:Boolean(job.cachedSummary)||job.id!==selectedJobId,turns:job.id===selectedJobId?(turns||[]).slice(-4):[]};});
+    try{const value=JSON.stringify({scope:cacheScope(),selectedJobId,jobs:compact,workspaces,savedAt:Date.now()});if(value.length<2000000)localStorage.setItem('workspace_snapshot',value);}catch(_){/* Storage may be full or disabled. Live history still works. */}
+  }
+  function restoreWorkspaceSnapshot() {
+    if(!localStorage.getItem('control_token'))return;
+    try {
+      const deleted=JSON.parse(localStorage.getItem('deleted_chats')||'null');
+      if(deleted?.scope===cacheScope())for(const id of deleted.ids||[]){deletedChatIds.add(id);confirmedDeletedChatIds.add(id);}
+      const saved=JSON.parse(localStorage.getItem('workspace_snapshot')||'null');
+      if(!saved||saved.scope!==cacheScope()||Date.now()-saved.savedAt>7*86400000)return;
+      latestJobs=visibleJobs(saved.jobs||[]);lastWorkspaceData=saved.workspaces||lastWorkspaceData;
+      hiddenProjects=new Set(lastWorkspaceData.hidden||[]);projectSettings=lastWorkspaceData.settings||{};
+      (lastWorkspaceData.workspaces||[]).forEach(item=>rememberedProjects.add(item.id));
+      if(!selectedJobId)selectedJobId=saved.selectedJobId||'';
+      const selected=latestJobs.find(job=>job.id===selectedJobId);
+      renderTaskList(latestJobs);
+      if(selected&&!selected.cachedSummary){selectWorkspace(selected.workspace);window.renderMessages(selected);}
+      updateSendState();
+      const notice=document.createElement('span');notice.id='historySync';notice.textContent='Syncing…';document.querySelector('.top-left').append(notice);
+    }catch(_){localStorage.removeItem('workspace_snapshot');}
+  }
+  const poll = async () => {
+    if (polling) return;
+    polling = true;
+    try { await decorate(); } catch (_) { /* Connection status is handled by updateHealth. */ }
+    finally { polling = false; }
+  };
+  restoreWorkspaceSnapshot();
+  poll();
+  if(localStorage.getItem('control_token')) window.workspaceFeatures?.loadModels().catch(()=>{});
+  setInterval(poll, 1200);
+})();

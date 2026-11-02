@@ -1,0 +1,4 @@
+# 把 example.com 换成你的域名；DNS A 记录指向 118.196.45.209
+example.com {
+    reverse_proxy 127.0.0.1:18000
+}

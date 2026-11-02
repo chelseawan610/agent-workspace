@@ -1,0 +1,15 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const source=fs.readFileSync(__dirname+'/static/ui.js','utf8');
+const code=source.slice(source.indexOf('  function installMessageResizeAnchor('),source.indexOf("  installMessageResizeAnchor(document"));
+let resize,scroll,height=600,top=1400;
+const messages={scrollHeight:2000,get clientHeight(){return height;},get scrollTop(){return top;},set scrollTop(v){top=Math.min(Math.max(0,v),Math.max(0,this.scrollHeight-height));},addEventListener:(type,fn)=>{if(type==='scroll')scroll=fn;}};
+const context=vm.createContext({ResizeObserver:class{constructor(fn){resize=fn;}observe(){}}});
+vm.runInContext(code,context);context.installMessageResizeAnchor(messages);
+height=300;scroll();resize();assert.equal(top,1700,'Keyboard shrink keeps latest message above composer');
+height=220;resize();assert.equal(top,1780,'Multi-line drafts keep the bottom visible');
+height=600;resize();assert.equal(top,1400,'Keyboard close preserves bottom');
+top=400;scroll();height=300;scroll();resize();assert.equal(top,400,'Reading history must not jump to the latest message');
+height=250;resize();assert.equal(top,400,'Repeated keyboard frames preserve reading position');
+top=1750;scroll();height=220;resize();assert.equal(top,1780,'Returning to bottom restores follow mode');
+messages.scrollHeight=2200;top=1980;scroll();height=300;resize();assert.equal(top,1900,'New messages remain anchored through resize');
+console.log('Message resize: keyboard open/close, multi-line drafts, history reading and follow restoration passed.');

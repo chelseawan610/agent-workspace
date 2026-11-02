@@ -1,0 +1,14 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const source=fs.readFileSync(__dirname+'/static/ui.js','utf8');
+const start=source.indexOf('  function restoreSidebarFocus('),end=source.indexOf('  const readSavedList',start);
+let deferred,modal=false,blurs=0,focuses=0;
+const summary={blur:()=>blurs++};
+const liveButton={dataset:{projectMenu:'/project'},closest:()=>summary,blur:()=>blurs++,focus:()=>focuses++};
+const document={activeElement:summary,querySelector:()=>modal,querySelectorAll:()=>[liveButton]};
+const context=vm.createContext({document,requestAnimationFrame:callback=>deferred=callback});
+vm.runInContext(source.slice(start,end),context);
+context.restoreSidebarFocus('project','/project',true);deferred();assert.equal(blurs,1,'Tap close clears focus restored to parent summary');
+document.activeElement=liveButton;context.restoreSidebarFocus('project','/project',true);deferred();assert.equal(blurs,2,'Find live replacement button after polling');
+context.restoreSidebarFocus('project','/project',false);deferred();assert.equal(focuses,1,'Keyboard close restores accessible focus');
+modal=true;context.restoreSidebarFocus('project','/project',true);deferred();assert.equal(blurs,2,'Do not steal focus from a following dialog');
+console.log('Sidebar focus: parent summary, replacement anchor, keyboard navigation and nested dialog checks passed.');
