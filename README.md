@@ -8,8 +8,8 @@
 - 会话菜单中的 `Pin chat` 将会话放到 Recent 顶部的 Pinned 分区，并显示图钉标记；`Unpin chat` 恢复按时间排列。置顶状态保存在 Mac 服务端，刷新和换设备后仍有效。
 - 普通问题用 `General` 或侧边栏顶部的 `New chat`，无需选择项目。每个 General 对话有独立运行目录；默认先回答问题，不主动读取文件。需要写项目代码时，进入相应项目新建对话。
 - Codex 项目任务遵循 `mac/codex_project_policy.md`：完成有意义的改动后检查 diff、进行相关验证，只把本次任务的改动提交为本地 commit；测试失败、无法区分原有改动、非 Git 目录等情况保留文件并说明原因。新任务与续聊都通过会话级 `developer_instructions` 配置接收规则，不修改全局设置。这是代理执行规范，不是检测到文件变化就盲目运行 `git add -A` 的后台脚本。
-- 输入区右侧 `Push` 只推送已提交内容：先查询真实仓库根目录、当前分支、upstream（未设置时仅接受唯一 remote 的同名分支）、push URL、远程分支和待推送 commit。确认面板明确显示目标与提交列表，新分支和 main/master 有提示。确认后重新核对同一份状态；预览五分钟有效且只能使用一次。未提交改动、detached HEAD、合并中、远程领先/分叉、多个不明确远程或多个 push URL 都会阻止推送。不会自动 commit、pull、merge、rebase、force push 或推送标签，也不会自动更改 upstream。运行中的项目任务需完成后再推送。认证使用 Mac 上已有的 Git 凭据。
-- 附件与模型靠左，`Steer`（运行时）、`Push`（项目中）和 `Send/Queue` 在同一右侧操作组；隐藏的按钮不保留位置。General 不显示 Push。
+- 项目 `⋯ → Git & GitHub → Review push` 只推送已提交内容：先查询真实仓库根目录、当前分支、upstream（未设置时仅接受唯一 remote 的同名分支）、push URL、远程分支和待推送 commit。确认面板明确显示目标与提交列表，新分支和 main/master 有提示。确认后重新核对同一份状态；预览五分钟有效且只能使用一次。未提交改动、detached HEAD、合并中、远程领先/分叉、多个不明确远程或多个 push URL 都会阻止推送。不会自动 commit、pull、merge、rebase、force push 或推送标签，也不会自动更改 upstream。运行中的项目任务需完成后再推送。认证使用 Mac 上已有的 Git 凭据。
+- 输入区附件与模型靠左，发送与运行控制靠右；隐藏的按钮不保留位置。Git 操作统一在项目菜单，General 无需设置仓库。
 - `Open project…` 直接浏览 Mac：Home／Desktop／Documents／Downloads／Drives 快捷位置，逐级进入文件夹、返回上级、筛选和新建文件夹，最后点 `Open this folder`。不需要输入路径；已打开项目统一在侧边栏管理。
 - 手机从页面左边缘向右滑可打开侧边栏，打开后向左滑或点空白处关闭。短距离滑动取消；竖向滚动、输入框操作和弹窗不会触发侧栏。
 - 输入框的模型选择用于下一条消息，后台刷新不会用历史消息覆盖它。每次发送会固定该次的模型和 reasoning 设置；运行过程中改选仅影响下一条。模型列表来自 Mac，服务端仍可能限流或拒绝访问，此时显示错误，不自动换模型。
@@ -18,9 +18,13 @@
 - 网页 Codex 任务默认 Full access：新聊天和续聊都使用 `danger-full-access` 与 `approval_policy="never"`，包括 General。可以读写当前 Mac 用户能访问的文件并运行命令，不再限制于所选项目，不弹 CLI 审批；不会获得管理员权限，也不绕过 macOS 隐私授权。输入框下显示 `Full access · Mac`。全局 Codex 配置不受影响。
 - 每条 AI 回复把过程与答案放在一起：运行时展开进度说明和工具，工具详情按需展开；成功后过程自动折叠，最终回答留在下方。展开 `Completed` 可查看之前的过程，内容不会被删除；失败保留展开的诊断。进度来自 CLI 输出事件，耗时不代表剩余时间。
 - 回复支持 Markdown 标题、加粗、斜体、列表、引用、链接、表格、代码高亮和复制代码；窄屏表格与代码可横向滚动。渲染使用本地打包的 markdown-it 和 highlight.js，不执行回复中的 HTML，也不自动下载回复中的远程图片。
+- 回复里的 Mac 文件路径、`file:///`、相对项目路径和带 `#L行号`／`:行号` 的代码引用，会在已打开的项目内直接打开文件预览并定位行号；PDF 和常见 Office 文件链接也可点击。项目菜单中的 `Files` 可逐级浏览文件。隐藏目录、密钥文件和超过大小限制的文件不会在网页中预览。
+- `Files` 放在聊天标题右侧。PDF 使用本地打包的 PDF.js 在手机浏览器内逐页显示，不依赖 Mac 上的 `pdftotext`；也可点 `Open PDF` 或 `Save to Files` 在手机中打开、保存。`Show hidden` 可查看隐藏/生成目录（密钥与凭据仍不会展示）。DOCX、XLSX、PPTX 会提取正文/表格/幻灯片文本，其他格式仍提供 `Open in Mac app`。
+- 消息中的 DOCX、XLSX、PPTX、PDF 附件现在同时提供 `Preview` 和下载；预览面板里的 `Open in Mac app` 会调用 Mac 默认关联软件（Word、Excel、PowerPoint、Preview 等）。
+- 消息文本支持双击整段选择；后台刷新会尽量保留当前选区。链接、按钮、工具详情和代码复制按钮保留各自的原生交互。
 - 输入框下面选择模型和 `Reasoning`。模型列表来自本机 Codex；选择传入实际运行命令，续聊也生效。模型服务的限流、额度和访问权限仍由当前账号决定。
-- 回形针添加图片，也支持粘贴和拖入。每条消息最多 4 张，原图最大 25 MB，浏览器适度压缩后须小于 8 MB；照片最长边 2560 像素，PNG 保留无损格式。最多同时上传两张，显示准备、百分比、处理和重试状态。发送后的图片可全屏查看、放大、缩小和恢复 Fit；GIF 只保留静态画面。
-- 刷新时先显示稳定布局，并从当前浏览器的缓存恢复会话列表和上次会话最近 4 条记录，显示 Syncing 后再用 Mac 的真实记录替换。完整记录仍保存在 Mac；首次打开没有缓存时显示加载占位，不误报空历史。
+- 点击回形针直接打开系统文件选择器，图片和文档使用同一个入口。每条消息最多 4 个附件，支持图片、PDF、DOCX/XLSX/PPTX、文本、数据和常见代码文件。文档单个最大 8 MB；原图最大 25 MB，浏览器适度压缩后须小于 8 MB，最长边 2560 像素，PNG 保留无损格式。最多同时上传两个，显示准备、百分比、处理和重试状态。图片作为模型图片输入；文档保存到 Mac 后由代理按实际路径读取，读取能力取决于文件格式和 Mac 工具。发送后的文件卡片可下载原文件，图片可全屏查看与缩放；GIF 只保留静态画面。
+- 刷新时先从当前浏览器的缓存恢复会话列表和上次会话最近 4 条记录。轮询只传当前对话的完整正文，其他对话传摘要；工作区列表最多每 15 秒刷新一次。每个对话保存独立草稿，切换后恢复；完整聊天记录仍保存在 Mac。
 - 多图预览：发送前的附件、同一条消息中的图片都可以左右滑动或点箭头翻页，顶部显示页码；电脑也可拖动或用方向键。图片跟随手指移动，松手后平滑翻页；短拖和首尾越界会回弹。放大后拖动查看图片，点 `Fit` 恢复滑动翻页。系统启用减少动态效果时关闭翻页过渡动画。
 - 状态颜色：Queued 蓝色、Running 琥珀色、Completed 绿色、Failed 红色。Sending 是请求发送中的临时提示；Preparing / Uploading / Processing 是图片状态。
 - 点 Send 后消息先在手机本地浮入对话并显示发送动效，再等待 Mac 确认；确认不重复播放气泡动画，旧轮询也不会覆盖刚发送的消息。网络失败会明确提示未确认，不能把本地气泡当成任务已经执行。
@@ -107,9 +111,7 @@ cd /Users/chelsea/Desktop/agent-control-plane/vps
 
 # Git project setup
 
-The Git setup panel separates local history, a first commit and the optional GitHub remote. Completed steps remain visible; additional help is collapsed. **Draft a request to Codex** prepares a review/first-commit prompt without sending it. Service-owned folders cannot be physically renamed from the project menu; **Rename display name** remains available.
-
-For an existing local project, create an empty GitHub repository (README off, gitignore template None, license None) and review `.gitignore` locally before committing. When starting on GitHub instead, a language-specific ignore template is useful; clone that initialized repository to the Mac. `.gitignore` itself is normally committed, and ignore rules do not remove already-tracked files.
+Use **project ⋯ → Git & GitHub** for local status, GitHub connection and push. The panel shows the current branch, uncommitted file count and remote destination. **Review & commit with Codex** prepares a message for review; it does not send it automatically. Project implementation tasks automatically commit their own verified changes when Git is initialized and the work can be separated safely. If the folder is not a Git repository, the agent reports that it could not commit. Service-owned folders cannot be physically renamed; **Rename display name** remains available.
 
 Failed turns retain their original status and output. Connector errors, authentication failures, rate limits, service restarts and execution timeouts are explained in the chat. A phone disconnect does not itself stop the Mac worker; the Mac must stay awake and connected. Runs currently have a 15-minute execution limit.
 
@@ -117,13 +119,18 @@ Failed turns retain their original status and output. Connector errors, authenti
 
 An idle chat uses **Send**. During a run, an empty composer shows a square **Stop** button. With text or images in the composer, it shows **Stop**, **Steer**, and **Queue**. Queue starts the next turn after the current one, using the selected agent/model. Steer adds guidance to the running Codex turn with its existing model; the button stays visible but disabled during startup or when that agent cannot accept guidance. Uploading images blocks sending and steering, but does not block Stop.
 
-Stop requests interruption of the active turn and cancels the queued messages visible when clicked. It preserves draft text, partial output, chat history and existing file changes. It is not process suspension or rollback. Stopped queued messages are not automatically replayed; send a new message to continue. Old stop requests are bound to specific turn IDs and cannot cancel a later unseen turn. **Push commits** is in the project’s **⋯** menu, outside the chat composer.
+Stop requests interruption of the active turn and cancels the queued messages visible when clicked. It preserves draft text, partial output, chat history and existing file changes. It is not process suspension or rollback. Stopped queued messages are not automatically replayed; send a new message to continue. Old stop requests are bound to specific turn IDs and cannot cancel a later unseen turn. **Review push** is inside **Git & GitHub**, outside the chat composer.
 
-Opening a folder does not create a Git repository. Use the project’s **⋯ → Git setup** menu when you want version history.
+Opening a folder does not create a Git repository. General chats need neither a project folder nor Git.
 
 1. **Initialize Git** creates a local repository on `main`, and adds a default `.gitignore` only if one does not exist. It does not stage, commit or upload files. Existing ignore rules still need review before a first commit.
 2. If needed, **Save author** sets your name and email for this repository only. A GitHub no-reply email is supported.
-3. Optionally choose **Create on GitHub**, select the owner, repository name and visibility on GitHub, and create an empty repository without README, license or gitignore. Private is recommended for personal work. Paste its HTTPS or SSH URL into **Check & connect**. This verifies read access and adds `origin`; it does not upload files or guarantee write permission. Mac Git authentication must already be configured; logging into GitHub in the phone browser is not enough.
-4. Ask Codex to review files, exclude secrets, run relevant tests and create the first commit. Then **Push** previews the exact destination, branch and commits before publishing.
+3. **Create repository** and **Browse Mac account repositories** prompt for GitHub device authorization if the Mac account is not connected. Open GitHub once, enter the displayed code and authorize GitHub CLI. Tokens remain on the Mac. Subsequent operations use that account; revoked or expired authorization requires reconnection. GitHub CLI must be installed at `~/.local/bin/gh` or on the service PATH. The panel distinguishes missing login, expired authorization, API rate limits and network failures from the Mac connection itself.
+4. **Create repository** creates an empty repository in the signed-in personal account after reviewing name and visibility (Private by default), then links `origin`. It does not upload files. **Link existing repository** accepts a URL directly, or offers authenticated account browsing. Only an empty remote can be linked to an independent local history. Public URL checks do not require GitHub CLI sign-in; private repositories need working Mac Git credentials. Existing remotes are never replaced.
+5. For a GitHub repository that already contains code, choose **Open project → From GitHub**, paste its URL (public repositories need no Mac GitHub CLI login), choose a destination on the Mac and a new folder name. Sign in on the Mac only to browse account repositories or access private ones. Cloning never overwrites an existing folder. A partial clone is preserved on failure; choose another name or inspect it before retrying.
+6. Ask Codex to review files, exclude secrets, run relevant tests and create local commits. **Review push** checks the root, branch, immutable commit and remote again before upload. Dirty worktrees, detached HEAD, ambiguous remotes and divergent histories are blocked rather than forced.
+7. **GitHub settings** edits description and visibility after a review screen; administrator permission is required. Repository name, ownership, branch protection, collaborators, PRs and organization policy are not managed by this panel. New organization repositories should be created on GitHub and then linked or cloned here.
 
-An existing remote is never overwritten by setup. If the remote already contains history, clone it first instead of initializing an unrelated repository. A folder inside a repository uses its parent repository; open that root to configure Git. General chats need neither Git nor GitHub.
+**Open GitHub** and **Create on website** are always available in the Git panel. Linked GitHub repositories also offer **Open repository** and **Repository settings**. These open the official website in the phone browser without requiring Mac GitHub CLI authorization. Website sign-in and Mac Git credentials are separate: website actions do not upload unpushed Mac files or grant the Mac permission to push. GitHub pages open as external pages, not an embedded login frame.
+
+A folder inside a repository uses its parent repository; open that root to configure Git. Git initialization adds default exclusion rules only when absent; existing `.gitignore` files are preserved. Exclusion rules are not a secret scanner and do not remove secrets from existing history. The UI does not expose a separate ignore-file configuration step.

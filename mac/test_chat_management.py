@@ -5,6 +5,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+import urllib.parse
 from pathlib import Path
 from unittest.mock import patch
 
@@ -150,7 +151,8 @@ class ChatManagementTest(unittest.TestCase):
         self.assertLess(html.index('href="/ui.css"'),html.index('defer src="/ui.js"'))
         self.assertEqual(html.count('src="/ui.js"'),1)
         self.assertIn('<title>Agent Workspace</title>', html)
-        self.assertIn('href="/apple-touch-icon.png"', html)
+        self.assertIn('href="/apple-touch-icon.png?v=20261104"', html)
+        self.assertIn('href="/icon.svg?v=20261104"', html)
         self.assertIn('class="task-search-wrap"', html)
         self.assertIn('id="taskSearch"', html)
         for path, expected_type in (("/apple-touch-icon.png", "image/png"), ("/icon.svg", "image/svg+xml")):
@@ -179,6 +181,34 @@ class ChatManagementTest(unittest.TestCase):
         self.assertEqual(data['jobs'][0]['output'],app.JOBS['chat']['output'])
         with self.assertRaises(urllib.error.HTTPError) as caught:urllib.request.urlopen(url)
         self.assertEqual(caught.exception.code,401)
+
+    def test_chat_poll_only_sends_open_transcript(self):
+        app.JOBS['chat']['output']='private output'*1000
+        app.JOBS['other']={'id':'other','title':'Other','state':'running','output':'another transcript'*1000,'turns':[{'id':'turn','state':'running','output':'tool output'*1000}]}
+        request=urllib.request.Request(f'http://127.0.0.1:{self.server.server_port}/api/jobs',headers={'Authorization':'Bearer test-only','X-Selected-Chat':'chat'})
+        with urllib.request.urlopen(request) as response:data=json.load(response)
+        jobs={job['id']:job for job in data['jobs']}
+        self.assertEqual(jobs['chat']['output'],app.JOBS['chat']['output'])
+        self.assertTrue(jobs['other']['cachedSummary'])
+        self.assertNotIn('output',jobs['other'])
+        self.assertNotIn('turns',jobs['other'])
+
+    def test_project_pdf_stream_requires_auth_and_stays_inside_registered_project(self):
+        project=self.root/'PDF project';project.mkdir();pdf=project/'research brief.pdf';payload=b'%PDF-1.4\nmobile preview\n%%EOF\n';pdf.write_bytes(payload)
+        app.register_workspace(str(project))
+        query=urllib.parse.urlencode({'workspace':str(project),'path':pdf.name,'raw':'1'})
+        url=f'http://127.0.0.1:{self.server.server_port}/api/project-files?{query}'
+        request=urllib.request.Request(url,headers={'Authorization':'Bearer test-only'})
+        with urllib.request.urlopen(request) as response:
+            self.assertEqual(response.headers.get_content_type(),'application/pdf')
+            self.assertTrue(response.headers['Content-Disposition'].startswith('inline;'))
+            self.assertEqual(response.read(),payload)
+        with self.assertRaises(urllib.error.HTTPError) as caught:urllib.request.urlopen(url)
+        self.assertEqual(caught.exception.code,401)
+        escape=urllib.parse.urlencode({'workspace':str(project),'path':'../project.txt','raw':'1'})
+        request=urllib.request.Request(f'http://127.0.0.1:{self.server.server_port}/api/project-files?{escape}',headers={'Authorization':'Bearer test-only'})
+        with self.assertRaises(urllib.error.HTTPError) as caught:urllib.request.urlopen(request)
+        self.assertEqual(caught.exception.code,400)
 
 
 if __name__ == "__main__":

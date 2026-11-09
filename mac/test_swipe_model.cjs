@@ -3,8 +3,9 @@ const source=fs.readFileSync(__dirname+'/static/ui.js','utf8');
 const swipe=source.slice(source.indexOf('  function installSidebarSwipe('),source.indexOf('  const providerIcons ='));
 let handlers={},opened=false,prevented=false,modal=false;
 const style=()=>({removeProperty(key){delete this[key];}});
-const panel={style:style(),classList:{contains:()=>opened},getBoundingClientRect:()=>({width:290})};
-const backdrop={style:style(),hidden:true};
+const panelClasses=new Set(),backdropClasses=new Set();
+const panel={style:style(),classList:{contains:key=>key==='open'?opened:panelClasses.has(key),add:key=>panelClasses.add(key),remove:key=>panelClasses.delete(key)},getBoundingClientRect:()=>({width:290})};
+const backdrop={style:style(),hidden:true,classList:{add:key=>backdropClasses.add(key),remove:key=>backdropClasses.delete(key)}};
 const context=vm.createContext({Date,window:{matchMedia:()=>({matches:true})},document:{querySelector:()=>modal,addEventListener:(type,handler)=>handlers[type]=handler}});
 vm.runInContext(swipe,context);context.installSidebarSwipe(panel,backdrop,value=>{opened=value;backdrop.hidden=!value;});
 function touch(type,x,y,interactive=false,count=1){handlers[type]({touches:Array.from({length:count},()=>({clientX:x,clientY:y})),target:{closest:()=>interactive},preventDefault:()=>prevented=true});}

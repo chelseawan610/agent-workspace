@@ -10,10 +10,10 @@
     button svg { display:block; }
     button:disabled { opacity:.5; cursor:default; }
     button:focus-visible,select:focus-visible { outline:2px solid #8c8b85; outline-offset:2px; }
-    .app { position:fixed; top:var(--viewport-top); left:0; right:0; height:var(--viewport-height); display:grid; grid-template-columns:260px minmax(0,1fr); overflow:hidden; }
+    .app { position:fixed; top:var(--viewport-top); left:0; right:0; height:var(--viewport-height); display:grid; grid-template-columns:260px minmax(0,1fr); overflow:hidden; transition:grid-template-columns .22s cubic-bezier(.22,.75,.25,1); }
     .app.sidebar-hidden { grid-template-columns:0 minmax(0,1fr); }
-    .sidebar { min-width:0; overflow:auto; background:#f7f7f5; border-right:1px solid var(--line); padding:20px 12px; }
-    .sidebar.collapsed { visibility:hidden; padding:0; border:0; }
+    .sidebar { min-width:0; overflow:auto; background:#f7f7f5; border-right:1px solid var(--line); padding:20px 12px; opacity:1; transition:opacity .16s ease,visibility 0s linear; }
+    .sidebar.collapsed { visibility:hidden; opacity:0; pointer-events:none; transition:opacity .14s ease,visibility 0s linear .14s; }
     .brand { display:flex; align-items:center; gap:9px; margin:0 8px 20px; font-weight:650; }
     .sidebar-new { display:flex; align-items:center; gap:8px; width:100%; padding:10px; margin-bottom:16px; border:1px solid var(--line); border-radius:9px; background:#fff; text-align:left; font-size:13px; }
     .sidebar-new span { font-size:18px; line-height:18px; }
@@ -75,7 +75,7 @@
     .main { width:100%; min-width:0; min-height:0; display:flex; flex-direction:column; padding:12px 24px calc(16px + env(safe-area-inset-bottom,0px)); padding-top:calc(12px + env(safe-area-inset-top,0px)); overflow:hidden; }
     .top { display:flex; align-items:center; justify-content:space-between; gap:12px; flex:none; min-height:44px; margin-bottom:8px; }
     .top-left { display:flex; align-items:center; min-width:0; gap:8px; }
-    .top h1 { margin:0; font-size:16px; font-weight:600; }
+    .top h1 { margin:0; font-size:15px; font-weight:600; letter-spacing:-.35px; }
     #sidebarToggle { display:grid; place-items:center; flex:none; width:40px; height:40px; padding:0; border:0; border-radius:9px; background:none; }
     #sidebarToggle:hover { background:#f1f1ee; } #sidebarToggle svg { width:20px; height:20px; }
     .health { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:32px; flex:none; font-size:11px; line-height:16px; padding:6px 9px; border:1px solid var(--line); border-radius:20px; background:white; }
@@ -105,7 +105,16 @@
     .provider #claude.active { background:#94634e; border-color:#94634e; }
     .provider .provider-check { width:10px; font-size:11px; visibility:hidden; }
     .provider button.active .provider-check { visibility:visible; }
-    .messages { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:20px 4px; scrollbar-gutter:stable; }
+    .message-scroll-region { position:relative; display:flex; flex:1; min-height:0; margin-right:-10px; overflow:hidden; }
+    .messages { flex:1; min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; padding:20px 8px 20px 4px; scrollbar-width:none; user-select:text; -webkit-user-select:text; }
+    .messages::-webkit-scrollbar { display:none; }
+    .message-scroll-rail { position:relative; flex:0 0 20px; align-self:stretch; border-radius:10px; touch-action:none; cursor:pointer; outline-offset:-2px; }
+    .message-scroll-rail[hidden] { display:none; }
+    .message-scroll-rail::before { content:''; position:absolute; inset:0 7px; border-radius:6px; background:#e3e3de; }
+    .message-scroll-rail .scroll-thumb { position:absolute; top:0; left:7px; width:6px; min-height:44px; border-radius:6px; background:#8d8d85; box-shadow:0 0 0 1px #fff8; }
+    .message-scroll-rail:hover .scroll-thumb,.message-scroll-rail.dragging .scroll-thumb { background:#62625c; }
+    .messages ::selection { background:#b9d2ff; color:#202020; }
+    .messages button,.messages summary,.messages .assistant-identity { user-select:none; -webkit-user-select:none; }
     .welcome { min-height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:20px; text-align:center; }
     .welcome h3 { margin:0 0 8px; font-size:22px; font-weight:550; }
     .welcome p { margin:0; font-size:13px; color:var(--muted); }
@@ -228,23 +237,38 @@
     #sidebarBackdrop { display:none; }
     input,textarea { font-size:16px; }
     @media(max-width:720px) {
-      .app,.app.sidebar-hidden { display:block; }
+      html,body { background:#f7f7f5; }
+      .app,.app.sidebar-hidden { display:block; background:#f7f7f5; }
       .task-search { font-size:16px; }
-      .main { height:100%; padding:6px 10px max(6px,env(safe-area-inset-bottom,0px)); padding-top:calc(6px + env(safe-area-inset-top,0px)); }
-      :root[data-keyboard-open=true] .main { padding-bottom:6px; }
-      .top { min-height:40px; margin-bottom:2px; }
+      .main,.chat { background:#f7f7f5; }
+      .top { background:transparent; }
+      .main { height:100%; padding:6px 12px 0; padding-top:calc(6px + env(safe-area-inset-top,0px)); }
+      .top { min-height:34px; margin-bottom:0; gap:8px; }
+      .top-left { gap:5px; }
+      .top h1 { font-size:14px; font-weight:600; letter-spacing:-.3px; }
+      #sidebarToggle { width:34px; height:34px; }
+      .health { min-height:28px; padding:4px 8px; font-size:10px; }
       .chat-head { gap:8px; padding:6px 0 10px; }
-      .provider button { padding:6px; gap:4px; }
-      .messages { padding:14px 0; scrollbar-gutter:auto; }
-      .composer { padding:9px; border-radius:22px; }
-      .composer textarea { min-height:36px; padding:6px 7px; border:0; border-radius:0; background:transparent; box-shadow:none; -webkit-appearance:none; }
+      .provider { padding:2px; border-radius:8px; background:#eaeae5; }
+      .provider button { min-height:28px; padding:3px 7px; gap:4px; font-size:11px; }
+      .provider button.active { box-shadow:none; }
+      .message-scroll-region { margin-right:-10px; }
+      .messages { padding:14px 8px 14px 6px; }
+      .message-scroll-rail::before { inset:0 7px; background:#deded8; }
+      .message-scroll-rail .scroll-thumb { background:#77776f; }
+      .composer { margin:0 0 calc(12px + env(safe-area-inset-bottom,0px)); padding:8px 9px 7px; border:1px solid #d9d9d2; border-radius:18px; background:#eeeee9; box-shadow:none; }
+      .composer textarea { min-height:34px; padding:5px 4px; border:0; border-radius:0; background:transparent; box-shadow:none; -webkit-appearance:none; }
       .composer textarea:focus { outline:none; background:transparent; box-shadow:none; }
-      .composer-foot { padding:4px 0 0; }
-      .sidebar { position:absolute; z-index:11; top:0; bottom:0; left:0; width:min(290px,82%); transform:translateX(-100%); visibility:hidden; padding:calc(18px + env(safe-area-inset-top,0px)) 12px 18px; transition:transform .18s ease,visibility .18s; }
-      .sidebar.open { transform:translateX(0); visibility:visible; }
-      #sidebarBackdrop:not([hidden]) { display:block; position:absolute; inset:0; z-index:10; background:#0003; border:0; }
+      .composer-foot { padding:3px 0 0; }
+      :root[data-keyboard-open=true] .composer { margin-bottom:10px; }
+      .sidebar { position:absolute; z-index:11; top:0; bottom:0; left:0; width:min(290px,82%); transform:translate3d(-100%,0,0); visibility:hidden; opacity:1; padding:calc(18px + env(safe-area-inset-top,0px)) 12px 18px; will-change:transform; backface-visibility:hidden; contain:paint; transition:transform .24s cubic-bezier(.22,.75,.25,1),visibility 0s linear .24s; }
+      .sidebar.open,.sidebar.dragging { visibility:visible; transition-delay:0s; }
+      .sidebar.open { transform:translate3d(0,0,0); }
+      #sidebarBackdrop:not([hidden]) { display:block; position:absolute; inset:0; z-index:10; background:#0003; border:0; opacity:0; visibility:hidden; pointer-events:none; -webkit-tap-highlight-color:transparent; transition:opacity .24s ease,visibility 0s linear .24s; }
+      #sidebarBackdrop.open,#sidebarBackdrop.dragging { opacity:1; visibility:visible; pointer-events:auto; transition-delay:0s; }
       .welcome h3 { font-size:20px; }
     }
+    @media(prefers-reduced-motion:reduce) { .app,.sidebar,#sidebarBackdrop { transition:none!important; } }
 /* Follow-ups remain writable while the current turn is running. */
 .git-setup{width:min(460px,calc(100% - 24px));padding:22px}
 .git-setup section{padding:16px}

@@ -171,7 +171,7 @@ class WorkspacesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'running'):app.rename_workspace_folder({'path':str(self.other),'name':'Renamed'})
         self.assertTrue(self.other.exists());self.assertTrue(target.exists())
         app.register_workspace(str(self.desktop))
-        with self.assertRaisesRegex(ValueError,'configuration'):app.rename_workspace_folder({'path':str(self.desktop),'name':'Moved'})
+        with self.assertRaisesRegex(ValueError,'stop the Mac service'):app.rename_workspace_folder({'path':str(self.desktop),'name':'Moved'})
 
     def test_folder_rename_failure_preserves_registry(self):
         app.register_workspace(str(self.other))
@@ -197,7 +197,7 @@ class WorkspacesTest(unittest.TestCase):
         with patch.object(app,'CONTROL_REPO',self.other):
             record=next(item for item in app.workspaces() if item['id']==str(self.other))
             self.assertIn('Rename display name',record['rename_blocked'])
-            with self.assertRaisesRegex(ValueError,'service configuration'):
+            with self.assertRaisesRegex(ValueError,'stop the Mac service'):
                 app.rename_workspace_folder({'path':str(self.other),'name':'Moved'})
         self.assertTrue(self.other.exists())
         self.assertEqual(app.folder_rename_reason(self.other),'')

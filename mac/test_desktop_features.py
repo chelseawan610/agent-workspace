@@ -51,6 +51,45 @@ class DesktopFeaturesTest(unittest.TestCase):
             with self.assertRaises(ValueError):features.create_folder(str(self.root),name)
         with self.assertRaises(ValueError):features.create_folder(str(self.root),'New research')
 
+    def test_project_file_preview_is_bounded_and_confined_to_project(self):
+        project=self.root/'Project';project.mkdir()
+        (project/'src').mkdir();(project/'src'/'agent.py').write_text('print("hello")\n',encoding='utf-8')
+        (project/'notes.txt').write_text('notes',encoding='utf-8')
+        (project/'image.png').write_bytes(b'\x89PNG')
+        (project/'.env').write_text('SECRET=value',encoding='utf-8')
+        (project/'node_modules').mkdir()
+        (project/'node_modules'/'hidden.js').write_text('no',encoding='utf-8')
+        listing=features.workspace_file_listing(project)
+        self.assertEqual([(item['name'],item['kind']) for item in listing['items']], [('src','folder'),('image.png','file'),('notes.txt','file')])
+        self.assertFalse(next(item for item in listing['items'] if item['name']=='image.png')['previewable'])
+        code=features.read_workspace_text(project,'src/agent.py')
+        self.assertEqual(code['content'],'print("hello")\n')
+        with self.assertRaisesRegex(ValueError,'inside this project'):
+            features.read_workspace_text(project,'../outside.py')
+        with self.assertRaisesRegex(ValueError,'Hidden and generated'):
+            features.read_workspace_text(project,'.env')
+        outside=self.root/'outside.py';outside.write_text('private',encoding='utf-8')
+        (project/'escape.py').symlink_to(outside)
+        with self.assertRaises(ValueError):features.read_workspace_text(project,'escape.py')
+        huge=project/'large.py';huge.write_bytes(b'x'*(features.MAX_PREVIEW_BYTES+1))
+        with self.assertRaisesRegex(ValueError,'too large'):
+            features.read_workspace_text(project,'large.py')
+
+    def test_office_preview_extracts_text_and_hidden_mode_explains_omissions(self):
+        project=self.root/'Project';project.mkdir();(project/'.cache').mkdir();(project/'.cache'/'generated.txt').write_text('generated',encoding='utf-8')
+        (project/'.gitignore').write_text('*.tmp',encoding='utf-8')
+        import zipfile
+        with zipfile.ZipFile(project/'brief.docx','w') as archive:
+            archive.writestr('word/document.xml','<document xmlns:w="w"><w:body><w:p><w:r><w:t>Quarterly brief</w:t></w:r></w:p></w:body></document>')
+        result=features.read_workspace_document(project,'brief.docx')
+        self.assertTrue(result['previewable']);self.assertIn('Quarterly brief',result['content']);self.assertEqual(result['format'],'docx')
+        normal=features.workspace_file_listing(project)
+        self.assertEqual([item['name'] for item in normal['items']],['.gitignore','brief.docx'])
+        expanded=features.workspace_file_listing(project,include_hidden=True)
+        self.assertIn('.cache', [item['name'] for item in expanded['items']])
+        with self.assertRaisesRegex(ValueError,'Hidden and generated'):
+            features.read_workspace_document(project,'.cache/generated.txt',include_hidden=True)
+
     def test_real_image_decode_persistence_and_path_validation(self):
         record=features.save_image(app.DB_PATH,{'name':'../../photo.png','data':base64.b64encode(sample_png()).decode()})
         saved,path=features.get_image(app.DB_PATH,record['id'])
@@ -82,6 +121,46 @@ class DesktopFeaturesTest(unittest.TestCase):
         for attachments in (['0'*32],['0'*32]*5,'not a list'):
             with self.assertRaises(ValueError):app.start_provider('codex','hello',str(self.root),attachment_ids=attachments)
         self.assertEqual(app.JOBS,{})
+
+    def test_document_storage_keeps_bytes_and_cannot_be_used_as_image(self):
+        data=b'customer,value\nChelsea,42\n'
+        record=features.save_attachment(app.DB_PATH,{'kind':'file','name':'../../report.csv','data':base64.b64encode(data).decode()})
+        saved,path=features.get_attachment(app.DB_PATH,record['id'])
+        self.assertEqual(saved['kind'],'file')
+        self.assertEqual(saved['name'],'report.csv')
+        self.assertEqual(path.read_bytes(),data)
+        self.assertEqual(path.parent,self.root/'attachments')
+        self.assertEqual(path.stat().st_mode&0o777,0o600)
+        with self.assertRaises(ValueError):features.get_image(app.DB_PATH,record['id'])
+        for body in ({'kind':'file','name':'secret.exe','data':'YQ=='},
+                     {'kind':'file','name':'report.csv','data':'!!!'},
+                     {'kind':'file','name':'report.csv','data':base64.b64encode(b'x'*(features.MAX_IMAGE_BYTES+1)).decode()}):
+            with self.assertRaises(ValueError):features.save_attachment(app.DB_PATH,body)
+
+    def test_mixed_attachments_reach_live_run_as_files_and_native_images(self):
+        from test_conversations import ImmediateThread
+        from unittest.mock import MagicMock
+        doc=features.save_attachment(app.DB_PATH,{'kind':'file','name':'notes.md','data':base64.b64encode(b'Test attachment content').decode()})
+        photo=features.save_image(app.DB_PATH,{'name':'photo.png','data':base64.b64encode(sample_png()).decode()})
+        live=MagicMock()
+        with patch.object(app.threading,'Thread',ImmediateThread),patch.object(app,'LiveRun',return_value=live),patch.object(app,'model_options',return_value=[]):
+            job_id=app.start_provider('codex','Read both','general',attachment_ids=[doc['id'],photo['id']])
+        self.assertEqual(app.JOBS[job_id]['state'],'succeeded')
+        args=live.run.call_args.args
+        self.assertIn(str(self.root/'attachments'/(doc['id']+'.md')),args[0])
+        self.assertEqual(args[3],[self.root/'attachments'/(photo['id']+'.png')])
+        self.assertEqual(app.JOBS[job_id]['turns'][0]['prompt'],'Read both')
+        self.assertEqual(app.JOBS[job_id]['turns'][0]['attachments'][0]['kind'],'file')
+
+    def test_document_steer_reaches_running_agent(self):
+        from unittest.mock import MagicMock
+        doc=features.save_attachment(app.DB_PATH,{'kind':'file','name':'notes.txt','data':'aGVsbG8='})
+        app.JOBS['chat']={'id':'chat','turns':[{'id':'turn','state':'running','provider':'codex'}]}
+        run=MagicMock()
+        with patch.dict(app.ACTIVE_RUNS,{'turn':run}):
+            app.steer_provider('chat','turn','Use this file',[doc['id']])
+        self.assertIn(doc['id']+'.txt',run.steer.call_args.args[0])
+        self.assertEqual(run.steer.call_args.args[1],[])
 
     def test_mac_default_overrides_previous_model_when_resuming(self):
         with patch.object(features, 'configured_model', return_value={'model':'mac-model','model_reasoning_effort':'high'}):

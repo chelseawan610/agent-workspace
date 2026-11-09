@@ -8,6 +8,21 @@
     if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
     return data;
   }
+  async function authorizedBlob(path) {
+    const response=await fetch(path,{headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`},signal:AbortSignal.timeout(90000)});
+    if(!response.ok){let message=`Could not open file (${response.status})`;try{message=(await response.json()).error||message;}catch(_){}throw Error(message);}
+    return response.blob();
+  }
+  function downloadBlob(blob,name){
+    const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=name||'document';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+  }
+  async function shareOrDownload(blob,name){
+    const file=typeof File==='function'?new File([blob],name||'document',{type:blob.type||'application/octet-stream'}):null;
+    if(file&&navigator.share&&navigator.canShare?.({files:[file]})){
+      try{await navigator.share({files:[file],title:name||'Document'});return;}catch(error){if(error?.name==='AbortError')return;}
+    }
+    downloadBlob(blob,name);
+  }
   function sheet(title, className='') {
     const dialog = document.createElement('dialog'); dialog.className = `workspace-sheet ${className}`; dialog.setAttribute('aria-label',title);
     dialog.innerHTML = `<div class="sheet-inner"><header><h2>${escape(title)}</h2><button class="sheet-close" type="button" aria-label="Close ${escape(title)}">${closeIcon}</button></header><div class="sheet-error" role="alert" hidden></div></div>`;
@@ -17,22 +32,26 @@
   }
   function errorIn(dialog,error) { const node = dialog.querySelector('.sheet-error'); node.textContent=error?.message || error || ''; node.hidden=!node.textContent; }
   function shortPath(path) { return path.replace(/^\/Users\/[^/]+\//,'~/'); }
-  function openFolders({current, onChoose}) {
-    const dialog=sheet('Open project','folder-sheet'), inner=dialog.querySelector('.sheet-inner');
+  function openFolders({current, onChoose, selectOnly=false}) {
+    const dialog=sheet(selectOnly?'Choose destination':'Open project','folder-sheet'), inner=dialog.querySelector('.sheet-inner');
     const intro=document.createElement('p');intro.className='folder-intro';intro.textContent='Browse your Mac and open a folder as a project.';
     const search=document.createElement('div'); search.className='sheet-search'; search.innerHTML='<input type="search" aria-label="Find folder" placeholder="Filter folders here">';
     const locations=document.createElement('div'); locations.className='folder-locations'; locations.hidden=true;
     const navigation=document.createElement('div'); navigation.className='folder-navigation'; navigation.hidden=true;
-    navigation.innerHTML='<button type="button" class="folder-up" aria-label="Parent folder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m14 6-6 6 6 6"/></svg></button><div class="folder-breadcrumbs"></div><button type="button" class="folder-new" aria-label="New folder here"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 5v14M5 12h14"/></svg></button>';
+    navigation.innerHTML='<button type="button" class="folder-up" aria-label="Parent folder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m14 6-6 6 6 6"/></svg></button><div class="folder-breadcrumbs"></div><button type="button" class="folder-hidden-toggle" aria-pressed="false">Show hidden</button><button type="button" class="folder-new" aria-label="New folder here"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 5v14M5 12h14"/></svg></button>';
     const create=document.createElement('form'); create.className='folder-create'; create.hidden=true; create.innerHTML='<input aria-label="New folder name" placeholder="New folder name" required maxlength="120"><button type="submit">Create</button><button type="button" aria-label="Cancel new folder">Cancel</button>';
     const list=document.createElement('div'); list.className='folder-list'; list.setAttribute('aria-label','Folders');
     const footer=document.createElement('footer'); footer.className='sheet-footer'; footer.innerHTML='<p></p><button type="button" class="sheet-primary">Open this folder</button>';
     inner.append(intro,locations,navigation,create,search,list,footer);
-    let listing=null, request=0, loading=false, choosing=false;
+    if(!selectOnly){
+      const fromGithub=document.createElement('button');fromGithub.type='button';fromGithub.className='folder-github';fromGithub.textContent='From GitHub';
+      intro.after(fromGithub);fromGithub.onclick=()=>{dialog.close();window.gitManager.openClone({onCloned:onChoose});};
+    }else{intro.textContent='Choose where to save a new project folder on this Mac.';}
+    let listing=null, request=0, loading=false, choosing=false, showHidden=false;
     const choose=async(path)=>{
       if(choosing||loading)return;choosing=true;
       const button=footer.querySelector('button'); button.disabled=true;button.textContent='Opening…'; errorIn(dialog,'');
-      try { const data=await api('/api/workspaces/open',{method:'POST',body:JSON.stringify({path})}); if(dialog.isConnected){onChoose(data.workspace);dialog.close();} }
+      try { const data=selectOnly?{workspace:{id:path}}:await api('/api/workspaces/open',{method:'POST',body:JSON.stringify({path})}); if(dialog.isConnected){onChoose(data.workspace);dialog.close();} }
       catch(error){errorIn(dialog,error);} finally{choosing=false;draw();}
     };
     const draw=()=>{
@@ -47,13 +66,14 @@
       list.setAttribute('aria-busy',String(loading));
       footer.querySelector('p').textContent=listing ? shortPath(listing.path) : 'Select a folder above.';
       footer.querySelector('button').disabled=loading||!listing||choosing;
-      footer.querySelector('button').textContent=choosing?'Opening…':'Open this folder';
+      footer.querySelector('button').textContent=choosing?'Opening…':selectOnly?'Use this location':'Open this folder';
     };
     const browse=async(path)=>{
       if(choosing)return;
       const sequence=++request; loading=true;listing=null;create.hidden=true;search.querySelector('input').value='';navigation.querySelector('.folder-up').disabled=true;navigation.querySelector('.folder-new').disabled=true;errorIn(dialog,'');draw();
       try {
-        const data=await api('/api/folders'+(path?'?path='+encodeURIComponent(path):''));
+        const query=new URLSearchParams();if(path)query.set('path',path);if(showHidden)query.set('hidden','1');
+        const data=await api('/api/folders'+(query.toString()?'?'+query.toString():''));
         if(sequence!==request||!dialog.isConnected)return;
         listing=data;locations.hidden=navigation.hidden=false; locations.replaceChildren();
         data.locations.forEach(location=>{const button=document.createElement('button');button.type='button';button.textContent=location.name;button.setAttribute('aria-current',String(location.path===data.path));button.onclick=()=>browse(location.path);locations.append(button);});
@@ -68,12 +88,153 @@
     };
     search.querySelector('input').oninput=draw;
     navigation.querySelector('.folder-up').onclick=()=>listing?.parent&&browse(listing.parent);
+    navigation.querySelector('.folder-hidden-toggle').onclick=()=>{showHidden=!showHidden;const button=navigation.querySelector('.folder-hidden-toggle');button.setAttribute('aria-pressed',String(showHidden));button.textContent=showHidden?'Hide hidden':'Show hidden';browse(listing?.path||current);};
     navigation.querySelector('.folder-new').onclick=()=>{create.hidden=!create.hidden;if(!create.hidden)create.querySelector('input').focus();};
     create.querySelector('[type=button]').onclick=()=>{create.hidden=true;};
     create.onsubmit=async(event)=>{event.preventDefault();const button=create.querySelector('[type=submit]');button.disabled=true;try{const data=await api('/api/folders/create',{method:'POST',body:JSON.stringify({parent:listing.path,name:create.querySelector('input').value.trim()})});create.querySelector('input').value='';await browse(data.path);}catch(error){errorIn(dialog,error);}finally{button.disabled=false;}};
     footer.querySelector('button').onclick=()=>listing&&choose(listing.path);
     draw();dialog.showModal();browse(current);
   }
+
+  const fileIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/></svg>';
+  function renderDocumentPreview(body,result,initialLine=0,onOpen,onFile){
+    const title=document.createElement('div');title.className='project-file-title';
+    const name=document.createElement('b');name.textContent=result.name||'File';
+    const meta=document.createElement('span');meta.textContent=`${result.format?result.format.toUpperCase()+' · ':''}${formatBytes(result.size||0)}`;
+    title.append(name,meta);
+    if(result.openable&&onOpen){const open=document.createElement('button');open.type='button';open.className='open-native-file';open.textContent='Open in Mac app';open.onclick=()=>onOpen(open);title.append(open);}
+    body.replaceChildren(title);
+    if(result.format==='pdf'&&result.previewable&&onFile){
+      const actions=document.createElement('div');actions.className='pdf-preview-actions';
+      actions.innerHTML='<button type="button" data-prev aria-label="Previous page" disabled>‹</button><span data-page>Page …</span><button type="button" data-next aria-label="Next page" disabled>›</button><a data-full aria-disabled="true">Open PDF</a><button type="button" data-share disabled>Save to Files</button>';
+      const stage=document.createElement('div');stage.className='pdf-preview-stage';stage.innerHTML='<p role="status">Loading PDF…</p>';
+      body.append(actions,stage);
+      let blob=null,url='',documentView=null,renderTask=null,page=1,sequence=0,loadId=0;
+      const previous=actions.querySelector('[data-prev]'),next=actions.querySelector('[data-next]'),pageLabel=actions.querySelector('[data-page]');
+      const cleanup=()=>{loadId++;sequence++;renderTask?.cancel();documentView?.destroy();documentView=null;if(url)URL.revokeObjectURL(url);url='';};
+      body.closest('dialog')?.addEventListener('close',cleanup,{once:true});
+      const renderPage=async()=>{
+        const current=++sequence;
+        renderTask?.cancel();renderTask=null;
+        const pdfPage=await documentView.getPage(page);
+        if(current!==sequence||!body.isConnected)return;
+        const base=pdfPage.getViewport({scale:1});
+        const width=Math.max(240,stage.clientWidth-24),scale=Math.min(width/base.width,2.5),viewport=pdfPage.getViewport({scale});
+        const pixelRatio=Math.min(window.devicePixelRatio||1,2,2048/Math.max(viewport.width,viewport.height));
+        const canvas=document.createElement('canvas');canvas.className='pdf-page';canvas.setAttribute('aria-label',`Page ${page} of ${documentView.numPages}`);
+        canvas.width=Math.round(viewport.width*pixelRatio);canvas.height=Math.round(viewport.height*pixelRatio);
+        canvas.style.width=`${viewport.width}px`;canvas.style.height=`${viewport.height}px`;
+        stage.replaceChildren(canvas);
+        pageLabel.textContent=`${page} / ${documentView.numPages}`;previous.disabled=page<=1;next.disabled=page>=documentView.numPages;
+        renderTask=pdfPage.render({canvas,canvasContext:canvas.getContext('2d'),viewport,transform:pixelRatio===1?null:[pixelRatio,0,0,pixelRatio,0,0]});
+        try{await renderTask.promise;}catch(error){if(error?.name!=='RenderingCancelledException')throw error;}
+      };
+      const load=async()=>{const request=++loadId;try{
+        const value=await onFile();if(request!==loadId||!body.isConnected)return;blob=value;
+        url=URL.createObjectURL(blob);
+        const full=actions.querySelector('[data-full]'),share=actions.querySelector('[data-share]');
+        full.href=url;full.target='_blank';full.rel='noopener';full.removeAttribute('aria-disabled');share.disabled=false;
+        share.onclick=async()=>{share.disabled=true;const label=share.textContent;share.textContent='Opening…';try{await shareOrDownload(blob,result.name||'document.pdf');}finally{share.disabled=false;share.textContent=label;}};
+        const pdf=await import('/vendor/pdf.min.mjs');
+        pdf.GlobalWorkerOptions.workerSrc='/vendor/pdf.worker.min.mjs';
+        const loaded=await pdf.getDocument({data:new Uint8Array(await blob.arrayBuffer())}).promise;
+        if(request!==loadId||!body.isConnected){loaded.destroy();return;}
+        documentView=loaded;
+        previous.onclick=()=>{if(page>1){page--;void renderPage().catch(showError);}};
+        next.onclick=()=>{if(page<documentView.numPages){page++;void renderPage().catch(showError);}};
+        await renderPage();
+      }catch(error){if(request===loadId)showError(error);}};
+      const showError=error=>{
+        if(!body.isConnected)return;
+        const unavailable=document.createElement('div');unavailable.className='document-unavailable';
+        unavailable.innerHTML=`<strong>Could not load PDF</strong><p>${escape(error.message||'Try loading it again.')}</p><button type="button">Try again</button>`;
+        unavailable.querySelector('button').onclick=()=>{cleanup();stage.innerHTML='<p role="status">Loading PDF…</p>';void load();};stage.replaceChildren(unavailable);
+      };
+      void load();
+      return;
+    }
+    if(!result.previewable){
+      const unavailable=document.createElement('div');unavailable.className='document-unavailable';
+      unavailable.innerHTML=`<strong>In-app preview unavailable</strong><p>${escape(result.reason||'This file can be opened with the default Mac app.')}</p>`;
+      body.append(unavailable);return;
+    }
+    const code=document.createElement('pre');code.className='project-file-content';const block=document.createElement('code');code.append(block);body.append(code);
+    const line=Number.isSafeInteger(initialLine)&&initialLine>0?initialLine:0;
+    if(line){
+      meta.textContent=`Line ${line} · ${result.format?result.format.toUpperCase()+' · ':''}${formatBytes(result.size||0)}`;
+      block.className='project-code-lines';
+      const lines=String(result.content||'').split('\n'),target=Math.min(line,Math.max(1,lines.length));
+      lines.forEach((text,index)=>{const row=document.createElement('span');row.className='project-code-line';row.textContent=text||' ';if(index+1===target){row.classList.add('target-line');row.setAttribute('aria-label',`Line ${target}`);}block.append(row);});
+      requestAnimationFrame(()=>block.querySelector('.target-line')?.scrollIntoView({block:'center'}));
+    }else{
+      block.textContent=String(result.content||'');
+      if(result.format==='text'&&window.hljs){const language=languageFor(result.name);if(language&&hljs.getLanguage(language))hljs.highlightElement(block);}
+    }
+  }
+  function openFiles(workspace, initialPath='', previewFile=false, initialLine=0) {
+    if(!workspace||workspace==='general') { workspaceNotice('Choose a project before browsing its files.'); return; }
+    const dialog=sheet('Project files','project-files-sheet'),inner=dialog.querySelector('.sheet-inner');
+    const nav=document.createElement('div');nav.className='project-files-nav';
+    nav.innerHTML='<button type="button" data-back aria-label="Back to project files">‹</button><span data-path></span><button type="button" data-toggle aria-pressed="false">Show hidden</button>';
+    const body=document.createElement('div');body.className='project-files-body';body.setAttribute('aria-live','polite');
+    inner.append(nav,body);dialog.showModal();
+    let sequence=0,currentPath='',showingFile=false,showAll=false;
+    const request=async(path,preview=false)=>{
+      const id=++sequence;body.innerHTML='<div class="project-file-loading" role="status" aria-label="Loading project files"><i></i><i></i><i></i></div>';body.setAttribute('aria-busy','true');
+      const query=new URLSearchParams({workspace,path});if(preview)query.set('preview','1');if(showAll)query.set('all','1');
+      try{
+        const result=await api('/api/project-files?'+query.toString());if(id!==sequence||!dialog.isConnected)return;
+        currentPath=preview?result.path:path;showingFile=preview;nav.querySelector('[data-path]').textContent=currentPath||'Project';nav.querySelector('[data-back]').hidden=!currentPath;
+        if(preview){
+          renderDocumentPreview(body,result,initialLine,button=>api('/api/project-files/open',{method:'POST',body:JSON.stringify({workspace,path:result.path})}).then(()=>{button.textContent='Opened';button.disabled=true;}).catch(error=>{button.textContent=error.message||'Open failed';}),()=>{const raw=new URLSearchParams({workspace,path:result.path,raw:'1'});if(showAll)raw.set('all','1');return authorizedBlob('/api/project-files?'+raw.toString());});initialLine=0;
+        }else{
+          const list=document.createElement('div');list.className='project-file-list';
+          result.items.forEach(item=>{const row=document.createElement('button');row.type='button';row.className=`project-file-row${item.previewable===false?' unsupported':''}${item.hidden||item.generated?' hidden-entry':''}`;row.disabled=item.kind==='folder'&&!item.browsable;row.title=item.kind==='folder'&&!item.browsable?'Generated folder is not browsable here':item.previewable===false?'Open with the default Mac app':'Open';row.innerHTML=`<span class="project-file-icon">${item.kind==='folder'?folderIcon:fileIcon}</span><span class="project-file-name">${escape(item.name)}${item.hidden||item.generated?'<em>Hidden</em>':''}</span><span class="project-file-size">${item.kind==='file'?formatBytes(item.size):'›'}</span>`;row.onclick=()=>request(item.path,item.kind==='file');list.append(row);});
+          if(!list.childElementCount)list.innerHTML='<div class="sheet-empty">No files in this folder.</div>';
+          if(result.omitted){const hint=document.createElement('p');hint.className='project-files-hint';hint.textContent=`${result.omitted} hidden, secret, generated or inaccessible item${result.omitted===1?'':'s'} not shown. Use “${showAll?'Hide hidden':'Show hidden'}” to change visibility.`;body.replaceChildren(hint,list);}else body.replaceChildren(list);
+        }
+        body.setAttribute('aria-busy','false');
+      }catch(error){if(id===sequence){body.innerHTML=`<div class="sheet-empty project-files-error">${escape(error.message||'Could not load this project file.')}</div>`;body.setAttribute('aria-busy','false');}}
+    };
+    nav.querySelector('[data-back]').onclick=()=>{
+      if(showingFile){request(currentPath.slice(0,currentPath.lastIndexOf('/')<0?0:currentPath.lastIndexOf('/'))||'');return;}
+      request(currentPath.split('/').slice(0,-1).join('/'));
+    };
+    nav.querySelector('[data-toggle]').onclick=()=>{showAll=!showAll;nav.querySelector('[data-toggle]').setAttribute('aria-pressed',String(showAll));nav.querySelector('[data-toggle]').textContent=showAll?'Hide hidden':'Show hidden';request(currentPath);};
+    request(initialPath,previewFile);
+  }
+  function formatBytes(size){return size<1024?`${size} B`:size<1024*1024?`${(size/1024).toFixed(1)} KB`:`${(size/1024/1024).toFixed(1)} MB`;}
+  function languageFor(name){return ({py:'python',js:'javascript',mjs:'javascript',jsx:'javascript',ts:'typescript',tsx:'typescript',json:'json',md:'markdown',html:'xml',css:'css',sh:'bash',zsh:'bash',yml:'yaml',yaml:'yaml',toml:'ini',sql:'sql',r:'r',go:'go',rs:'rust',java:'java',c:'c',cc:'cpp',cpp:'cpp',h:'c',cs:'csharp'})[name.split('.').pop().toLowerCase()]||'';}
+  function workspaceNotice(message){let notice=document.querySelector('#mutationError');if(!notice){notice=document.createElement('div');notice.id='mutationError';notice.setAttribute('role','alert');document.querySelector('.app').append(notice);}notice.textContent=message;notice.hidden=false;}
+  function openAttachmentPreview(id,name){
+    const dialog=sheet(name||'Attachment preview','project-files-sheet'),inner=dialog.querySelector('.sheet-inner');
+    const nav=document.createElement('div');nav.className='project-files-nav';nav.innerHTML='<span data-path>Attachment preview</span>';
+    const body=document.createElement('div');body.className='project-files-body';body.innerHTML='<div class="sheet-empty">Loading preview…</div>';inner.append(nav,body);dialog.showModal();
+    api('/api/attachments/'+encodeURIComponent(id)+'?action=preview').then(result=>renderDocumentPreview(body,result,0,button=>api('/api/attachments/open',{method:'POST',body:JSON.stringify({id})}).then(()=>{button.textContent='Opened';button.disabled=true;}).catch(error=>{button.textContent=error.message||'Open failed';}),()=>authorizedBlob('/api/attachments/'+encodeURIComponent(id)))).catch(error=>{body.innerHTML=`<div class="sheet-empty project-files-error">${escape(error.message||'Could not preview this attachment.')}</div>`;});
+  }
+  function normalizeMacPath(value){
+    const absolute=value.startsWith('/'),parts=[];
+    for(const part of value.split('/')){
+      if(!part||part==='.')continue;
+      if(part==='..'){if(!parts.length)return '';parts.pop();}
+      else parts.push(part);
+    }
+    let normalized=(absolute?'/':'')+parts.join('/');
+    if(/^\/(?:var|tmp)(?:\/|$)/.test(normalized))normalized='/private'+normalized;
+    return normalized;
+  }
+  document.addEventListener('click',event=>{
+    const link=event.target.closest?.('a[data-local-file]');if(!link)return;
+    event.preventDefault();const workspace=document.querySelector('#workspace')?.value||'general';
+    const known=[...document.querySelector('#workspace')?.options||[]].map(option=>normalizeMacPath(option.value)).filter(value=>value!=='general').sort((a,b)=>b.length-a.length);
+    const home=known.map(value=>value.match(/^(\/Users\/[^/]+)/)?.[1]).find(Boolean);
+    const raw=link.dataset.localFile;
+    let destination=raw.startsWith('~/')&&home?home+raw.slice(1):raw.startsWith('/')?raw:workspace!=='general'?workspace+'/'+raw:'';
+    destination=normalizeMacPath(destination);
+    const root=known.find(value=>destination===value||destination.startsWith(value+'/'));
+    if(!root){workspaceNotice('This file is not in an open project. Open its folder first to preview it safely.');return;}
+    openFiles(root,destination.slice(root.length).replace(/^\//,''),true,Number(link.dataset.localLine)||0);
+  });
 
   let provider='codex', capabilities=null, modelRequest=null;
   let preferences={}; try{preferences=JSON.parse(localStorage.getItem('agent_model_preferences')||'{}');}catch(_){}
@@ -119,12 +280,14 @@
   }
   modelButton.onclick=openModels;syncModel();
 
-  const tray=document.createElement('div');tray.className='image-tray';tray.setAttribute('aria-label','Attached images');document.querySelector('.composer').prepend(tray);
-  const attach=document.createElement('button');attach.id='attachImages';attach.type='button';attach.setAttribute('aria-label','Attach images');attach.title='Attach images';attach.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m8 13 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9"/></svg>';modelButton.before(attach);
-  const fileInput=document.createElement('input');fileInput.type='file';fileInput.multiple=true;fileInput.accept='image/*';fileInput.hidden=true;document.body.append(fileInput);attach.onclick=()=>fileInput.click();
+  const tray=document.createElement('div');tray.className='image-tray';tray.setAttribute('aria-label','Attachments');document.querySelector('.composer').prepend(tray);
+  const attach=document.createElement('button');attach.id='attachImages';attach.type='button';attach.setAttribute('aria-label','Add attachments');attach.title='Add attachments';attach.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m8 13 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9"/></svg>';modelButton.before(attach);
+  const fileInput=document.createElement('input');fileInput.type='file';fileInput.multiple=true;fileInput.hidden=true;fileInput.setAttribute('aria-label','Choose files');document.body.append(fileInput);
+  attach.onclick=()=>fileInput.click();
   let draft=[],activeUploads=0;const uploadQueue=[];const imageURLs=new Map();
   try{draft=JSON.parse(sessionStorage.getItem('image_draft')||'[]').filter(item=>/^[a-f0-9]{32}$/.test(item.id)).slice(0,4).map(item=>({...item,state:'ready'}));}catch(_){}
-  const notify=()=>{sessionStorage.setItem('image_draft',JSON.stringify(draft.filter(item=>item.state==='ready').map(({id,name})=>({id,name}))));document.dispatchEvent(new Event('attachments-changed'));};
+  const attachmentRecord=({id,name,kind,mime,size})=>({id,name,kind,mime,size});
+  const notify=()=>{sessionStorage.setItem('image_draft',JSON.stringify(draft.filter(item=>item.state==='ready').map(attachmentRecord)));document.dispatchEvent(new Event('attachments-changed'));};
   async function imageURL(id,thumbnail=false){const key=thumbnail?`${id}:thumb`:id;if(imageURLs.has(id))return imageURLs.get(id);if(!imageURLs.has(key))imageURLs.set(key,(async()=>{const response=await fetch(`/api/attachments/${encodeURIComponent(id)}${thumbnail?'?preview=1':''}`,{headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`}});if(!response.ok)throw new Error('Image is unavailable');return URL.createObjectURL(await response.blob());})().catch(error=>{imageURLs.delete(key);throw error;}));return imageURLs.get(key);}
   function bindGallerySwipe(stage,isZoomed,onStep,onDrag=()=>{},onReset=()=>{}){
     let gesture=null;
@@ -219,7 +382,7 @@
     await show();
   }
   const uploadLabel=item=>({queued:'Queued',preparing:'Preparing…',processing:'Processing…',failed:'Upload failed'}[item.state]||`Uploading ${item.progress||0}%`);
-  function drawImages(){tray.replaceChildren();draft.forEach(item=>{const card=document.createElement('div');card.className='image-card';card.innerHTML=`<img alt="${escape(item.name)}"><button type="button" class="remove-image" aria-label="Remove ${escape(item.name)}">${closeIcon}</button>${item.state==='ready'?'':`<span class="upload-state" role="status">${uploadLabel(item)}</span>`}`;item.card=card;const img=card.querySelector('img');if(item.localURL)img.src=item.localURL;else if(item.id)imageURL(item.id).then(url=>img.src=url).catch(()=>{img.alt='Image unavailable';});if(item.state==='ready')img.onclick=()=>preview(item.id,item.name,draft.filter(value=>value.state==='ready'));card.querySelector('button').onclick=()=>{item.cancelled=true;item.xhr?.abort();draft=draft.filter(value=>value!==item);if(item.localURL&&!item.id)URL.revokeObjectURL(item.localURL);drawImages();notify();};if(item.state==='failed'){const retry=document.createElement('button');retry.type='button';retry.className='retry-image';retry.textContent='Retry';retry.title=item.error||'Upload failed';retry.onclick=()=>upload(item);card.append(retry);}tray.append(card);});}
+  function drawImages(){tray.replaceChildren();draft.forEach(item=>{const card=document.createElement('div');card.className='image-card'+(item.kind==='file'?' file-card':'');card.innerHTML=`${item.kind==='file'?`<span class="file-label">${escape(item.name)}</span>`:`<img alt="${escape(item.name)}">`}<button type="button" class="remove-image" aria-label="Remove ${escape(item.name)}">${closeIcon}</button>${item.state==='ready'?'':`<span class="upload-state" role="status">${uploadLabel(item)}</span>`}`;item.card=card;const img=card.querySelector('img');if(img){if(item.localURL)img.src=item.localURL;else if(item.id)imageURL(item.id).then(url=>img.src=url).catch(()=>{img.alt='Image unavailable';});if(item.state==='ready')img.onclick=()=>preview(item.id,item.name,draft.filter(value=>value.state==='ready'&&value.kind!=='file'));}card.querySelector('button').onclick=()=>{item.cancelled=true;item.xhr?.abort();draft=draft.filter(value=>value!==item);if(item.localURL&&!item.id)URL.revokeObjectURL(item.localURL);drawImages();notify();};if(item.state==='failed'){const retry=document.createElement('button');retry.type='button';retry.className='retry-image';retry.textContent='Retry';retry.title=item.error||'Upload failed';retry.onclick=()=>upload(item);card.append(retry);}tray.append(card);});}
   async function prepareImage(file){
     if(file.size<512*1024)return file;
     const url=URL.createObjectURL(file),image=new Image();
@@ -249,24 +412,26 @@
     if(activeUploads>=2){item.waiting=true;item.state='queued';uploadQueue.push(item);drawImages();notify();return;}
     activeUploads++;item.inFlight=true;item.state='preparing';drawImages();notify();
     try {
-      const file=await prepareImage(item.file);if(item.cancelled)return;
-      if(file.size>8*1024*1024)throw Error('Image is still larger than 8 MB. Choose a smaller image.');
-      const encoded=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Could not read image'));reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.readAsDataURL(file);});
+      const file=item.kind==='file'?item.file:await prepareImage(item.file);if(item.cancelled)return;
+      if(file.size>8*1024*1024)throw Error('Attachment is larger than 8 MB. Choose a smaller file.');
+      const encoded=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Could not read attachment'));reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.readAsDataURL(file);});
       if(item.cancelled)return;item.state='uploading';item.progress=0;drawImages();
-      const result=await postImage(item,{name:item.name,data:encoded});Object.assign(item,result.attachment,{state:'ready'});
-      imageURLs.set(item.id,Promise.resolve(item.localURL));
+      const result=await postImage(item,{name:item.name,kind:item.kind,data:encoded});Object.assign(item,result.attachment,{state:'ready'});
+      if(item.kind!=='file')imageURLs.set(item.id,Promise.resolve(item.localURL));
     }catch(error){if(!item.cancelled){item.state='failed';item.error=error.message;showAttachmentError(`${item.name}: ${error.message}`);}}
     finally{activeUploads--;item.inFlight=false;item.xhr=null;drawImages();notify();let next;while((next=uploadQueue.shift())){next.waiting=false;if(!next.cancelled){upload(next);break;}}}
   }
-  async function addFiles(files){for(const file of [...files]){if(draft.length>=4){showAttachmentError('Attach up to four images per message.');break;}if(file.size>25*1024*1024){showAttachmentError(`${file.name} is larger than 25 MB.`);continue;}if(file.type&&!file.type.startsWith('image/')){showAttachmentError('Choose image files.');continue;}const item={name:file.name||'Pasted image',file,state:'queued',localURL:URL.createObjectURL(file)};draft.push(item);upload(item);}drawImages();}
+  async function addFiles(files){for(const file of [...files]){if(draft.length>=4){showAttachmentError('Attach up to four files or images per message.');break;}const image=file.type.startsWith('image/')||/\.(png|jpe?g|webp|heic|heif|avif|gif)$/i.test(file.name);const documentFile=/\.(pdf|docx?|xlsx?|pptx?|rtf|odt|ods|odp|pages|numbers|key|csv|tsv|txt|md|jsonl?|ya?ml|toml|xml|ini|cfg|conf|lock|py|js|jsx|ts|tsx|mjs|html|css|scss|sql|ipynb|log|tex|r|rb|go|rs|java|c|cc|cpp|h|cs|php|swift|kt|dart|sh|zsh|fish|ps1|bat|graphql|proto|vue|svelte)$/i.test(file.name)||/^(dockerfile|makefile|readme|license|\.gitignore|\.env\.example)$/i.test(file.name);if(!image&&!documentFile){showAttachmentError('Choose a PDF, Office document, text, data or source-code file.');continue;}if(file.size>(image?25:8)*1024*1024){showAttachmentError(`${file.name} is larger than ${image?25:8} MB.`);continue;}const item={name:file.name||'Pasted image',kind:image?'image':'file',file,state:'queued',localURL:image?URL.createObjectURL(file):null};draft.push(item);upload(item);}drawImages();}
   function showAttachmentError(message){const box=document.querySelector('#sendError');if(box){box.textContent=message;box.hidden=false;}}
   fileInput.onchange=()=>{addFiles(fileInput.files);fileInput.value='';};
   document.querySelector('#prompt').addEventListener('paste',event=>{const images=[...event.clipboardData.items].filter(item=>item.type.startsWith('image/')).map(item=>item.getAsFile()).filter(Boolean);if(images.length){event.preventDefault();addFiles(images);}});
   const composer=document.querySelector('.composer');composer.addEventListener('dragover',event=>{if([...event.dataTransfer.types].includes('Files')){event.preventDefault();composer.classList.add('dragging');}});composer.addEventListener('dragleave',()=>composer.classList.remove('dragging'));composer.addEventListener('drop',event=>{event.preventDefault();composer.classList.remove('dragging');addFiles(event.dataTransfer.files);});
   function clearImages(){draft.forEach(item=>{if(!item.id){item.cancelled=true;item.xhr?.abort();if(item.localURL)URL.revokeObjectURL(item.localURL);}});draft=[];drawImages();notify();}
-  function hydrateImages(root){root.querySelectorAll('img[data-image-id]').forEach(img=>{imageURL(img.dataset.imageId,true).then(url=>{img.src=url;}).catch(()=>{img.alt='Image unavailable';});img.onclick=()=>{const group=[...(img.closest('.message-images')||img.parentElement).querySelectorAll('img[data-image-id]')].map(node=>({id:node.dataset.imageId,name:node.alt}));preview(img.dataset.imageId,img.alt,group);};});}
-  window.workspaceFeatures={openFolders,loadModels,chooseClaude,snapshot:()=>({...settings(),attachments:draft.filter(item=>item.state==='ready').map(item=>item.id)}),hasPendingImages:()=>draft.some(item=>item.state!=='ready'),clearImages,hydrateImages,
-    attachmentRecords:()=>draft.filter(item=>item.state==='ready').map(({id,name})=>({id,name})),
+  async function downloadFile(button){if(button.disabled)return;button.disabled=true;try{const response=await fetch('/api/attachments/'+encodeURIComponent(button.dataset.fileId),{headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`}});if(!response.ok)throw Error('File is unavailable');const url=URL.createObjectURL(await response.blob()),link=document.createElement('a');link.href=url;link.download=button.dataset.fileName;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}catch(error){showAttachmentError(error.message);}finally{button.disabled=false;}}
+  function hydrateImages(root){root.querySelectorAll('button.message-file-download').forEach(button=>button.onclick=()=>downloadFile(button));root.querySelectorAll('button.message-file-preview').forEach(button=>button.onclick=()=>openAttachmentPreview(button.dataset.fileId,button.dataset.fileName));root.querySelectorAll('img[data-image-id]').forEach(img=>{imageURL(img.dataset.imageId,true).then(url=>{img.src=url;}).catch(()=>{img.alt='Image unavailable';});img.onclick=()=>{const group=[...(img.closest('.message-images')||img.parentElement).querySelectorAll('img[data-image-id]')].map(node=>({id:node.dataset.imageId,name:node.alt}));preview(img.dataset.imageId,img.alt,group);};});}
+  window.workspaceFeatures={openFolders,openFiles,openAttachmentPreview,loadModels,chooseClaude,snapshot:()=>({...settings(),attachments:draft.filter(item=>item.state==='ready').map(item=>item.id)}),hasPendingImages:()=>draft.some(item=>item.state!=='ready'),clearImages,hydrateImages,
+    swapDraft:(next=[])=>{const previous=draft;draft=next;drawImages();notify();return previous;},
+    attachmentRecords:()=>draft.filter(item=>item.state==='ready').map(attachmentRecord),
     restoreImages:(records)=>{if(!draft.length){draft=records.map(item=>({...item,state:'ready'}));drawImages();notify();}},
     setProvider:(value,config)=>{provider=value;if(config){preferences[provider]={model:config.model||'',effort:config.effort||''};localStorage.setItem('agent_model_preferences',JSON.stringify(preferences));}syncModel();},
     isAvailable:()=>capabilities?.[provider]?.available!==false};

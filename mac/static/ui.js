@@ -32,6 +32,38 @@
     observer.observe(messages);
   }
   installMessageResizeAnchor(document.querySelector('#messages'));
+  function installMessageTextSelection(messages) {
+    if(!messages)return;
+    messages.addEventListener('dblclick',event=>{
+      if(event.button!==0||event.target.closest('a,button,input,textarea,select,summary'))return;
+      const block=event.target.closest('.bubble.user,.final-answer p,.final-answer li,.final-answer blockquote,.final-answer pre,.activity-update p,.activity-update li,.activity-update blockquote,.tool-body pre,.run-warning,.stopped-notice');
+      if(!block)return;
+      const selection=window.getSelection?.();if(!selection)return;
+      const range=document.createRange();range.selectNodeContents(block);
+      selection.removeAllRanges();selection.addRange(range);
+    });
+  }
+  function captureMessageSelection(messages) {
+    const selection=window.getSelection?.();
+    if(!selection||selection.isCollapsed||!selection.rangeCount||!messages.contains(selection.anchorNode)||!messages.contains(selection.focusNode))return null;
+    const element=node=>node.nodeType===Node.ELEMENT_NODE?node:node.parentElement;
+    const anchorRoot=element(selection.anchorNode)?.closest('[data-message-key]'),focusRoot=element(selection.focusNode)?.closest('[data-message-key]');
+    if(!anchorRoot||anchorRoot!==focusRoot)return null;
+    const offset=(node,index)=>{const range=document.createRange();range.selectNodeContents(anchorRoot);range.setEnd(node,index);return range.toString().length;};
+    try{return {key:anchorRoot.dataset.messageKey,start:Math.min(offset(selection.anchorNode,selection.anchorOffset),offset(selection.focusNode,selection.focusOffset)),end:Math.max(offset(selection.anchorNode,selection.anchorOffset),offset(selection.focusNode,selection.focusOffset))};}
+    catch(_){return null;}
+  }
+  function restoreMessageSelection(messages,saved) {
+    if(!saved)return;
+    const root=[...messages.children].find(node=>node.dataset.messageKey===saved.key);if(!root)return;
+    const position=value=>{
+      const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let node,remaining=value,last=null;
+      while((node=walker.nextNode())){last=node;if(remaining<=node.data.length)return [node,remaining];remaining-=node.data.length;}
+      return last?[last,last.data.length]:[root,0];
+    };
+    try{const range=document.createRange(),selection=window.getSelection(),start=position(saved.start),end=position(saved.end);range.setStart(...start);range.setEnd(...end);selection.removeAllRanges();selection.addRange(range);}catch(_){}
+  }
+  installMessageTextSelection(document.querySelector('#messages'));
   const resizeComposer = () => {
     promptInput.style.height = "34px";
     const limit = Math.max(34, Math.min(140, (window.visualViewport?.height || window.innerHeight) * .25));
@@ -77,28 +109,37 @@
     backdrop.id = "sidebarBackdrop";
     backdrop.setAttribute("aria-label", "Close sidebar");
     backdrop.hidden = true;
-    document.querySelector(".app").appendChild(backdrop);
+    const app=document.querySelector(".app");
+    app.appendChild(backdrop);
     heading?.classList.add("top-left");
     heading?.prepend(toggle);
+    const sidebarMedia=window.matchMedia("(max-width: 720px)");
     const setSidebar = (open) => {
-      if (window.matchMedia("(max-width: 720px)").matches) {
+      if (sidebarMedia.matches) {
+        sidebar.classList.remove("collapsed");
+        app.classList.remove("sidebar-hidden");
+        backdrop.hidden = false;
         sidebar.classList.toggle("open", open);
-        backdrop.hidden = !open;
+        backdrop.classList.toggle("open", open);
+        backdrop.tabIndex = open ? 0 : -1;
+        backdrop.setAttribute("aria-hidden", String(!open));
         toggle.title = open ? "Close sidebar" : "Open sidebar";
         toggle.setAttribute("aria-label", toggle.title);
       } else {
+        sidebar.classList.remove("open", "dragging");
         sidebar.classList.toggle("collapsed", !open);
-        document.querySelector(".app").classList.toggle("sidebar-hidden", !open);
+        app.classList.toggle("sidebar-hidden", !open);
+        backdrop.classList.remove("open", "dragging");
         backdrop.hidden = true;
         toggle.title = open ? "Collapse sidebar" : "Expand sidebar";
         toggle.setAttribute("aria-label", toggle.title);
       }
       toggle.setAttribute("aria-expanded", String(open));
     };
-    window.closeTaskSidebar = () => { if (window.matchMedia("(max-width:720px)").matches) setSidebar(false); };
+    window.closeTaskSidebar = () => { if (sidebarMedia.matches) setSidebar(false); };
     backdrop.onclick = () => setSidebar(false);
     toggle.onclick = () => {
-      const open = window.matchMedia("(max-width: 720px)").matches
+      const open = sidebarMedia.matches
         ? !sidebar.classList.contains("open")
         : sidebar.classList.contains("collapsed");
       setSidebar(open);
@@ -106,39 +147,43 @@
     collapse?.remove();
     installSidebarSwipe(sidebar, backdrop, setSidebar);
     document.querySelector(".main")?.addEventListener("click", (event) => {
-      if (window.matchMedia("(max-width: 720px)").matches && sidebar.classList.contains("open") && !event.target.closest("#sidebarToggle")) {
+      if (sidebarMedia.matches && sidebar.classList.contains("open") && !event.target.closest("#sidebarToggle")) {
         setSidebar(false);
       }
     });
-    setSidebar(!window.matchMedia("(max-width: 720px)").matches);
+    sidebarMedia.addEventListener?.('change',event=>setSidebar(!event.matches));
+    setSidebar(!sidebarMedia.matches);
   }
   document.querySelector("#mobileMenu")?.remove();
   installTaskScrollbar();
-  function installTaskScrollbar() {
-    const list=document.querySelector('#tasks');
-    const region=document.createElement('div');region.className='task-scroll-region';
+  installMessageScrollbar();
+  function installScrollRail(list,{regionClass,railClass,label,minThumb=28,observeAttributes=false}) {
+    if(!list||list.closest(`.${regionClass}`))return;
+    const region=document.createElement('div');region.className=regionClass;
     list.before(region);region.append(list);
-    const rail=document.createElement('div');rail.className='task-scroll-rail';
-    rail.tabIndex=0;rail.setAttribute('role','scrollbar');rail.setAttribute('aria-label','Scroll chats and projects');
-    rail.setAttribute('aria-controls','tasks');rail.setAttribute('aria-orientation','vertical');
-    rail.innerHTML='<span class="task-scroll-thumb"></span>';region.append(rail);
+    const rail=document.createElement('div');rail.className=railClass;
+    rail.tabIndex=0;rail.setAttribute('role','scrollbar');rail.setAttribute('aria-label',label);
+    rail.setAttribute('aria-controls',list.id);rail.setAttribute('aria-orientation','vertical');
+    rail.innerHTML='<span class="scroll-thumb"></span>';region.append(rail);
     const thumb=rail.firstElementChild;
     let drag=null;
     const update=()=>{
       const max=list.scrollHeight-list.clientHeight;rail.hidden=max<=1;
       if(max<=1)return;
-      const height=Math.min(rail.clientHeight,Math.max(28,rail.clientHeight*list.clientHeight/list.scrollHeight));
+      const height=Math.min(rail.clientHeight,Math.max(minThumb,rail.clientHeight*list.clientHeight/list.scrollHeight));
       thumb.style.height=`${height}px`;thumb.style.transform=`translateY(${(rail.clientHeight-height)*list.scrollTop/max}px)`;
       rail.setAttribute('aria-valuemin','0');rail.setAttribute('aria-valuemax',String(Math.round(max)));
       rail.setAttribute('aria-valuenow',String(Math.round(list.scrollTop)));
     };
     list.addEventListener('scroll',update,{passive:true});
     new ResizeObserver(update).observe(region);
-    new MutationObserver(update).observe(list,{childList:true,subtree:true,attributes:true,attributeFilter:['open']});
+    const mutationOptions={childList:true,subtree:true};
+    if(observeAttributes)Object.assign(mutationOptions,{attributes:true,attributeFilter:['open']});
+    new MutationObserver(update).observe(list,mutationOptions);
     rail.onpointerdown=event=>{
       event.preventDefault();event.stopPropagation();
       const travel=rail.clientHeight-thumb.offsetHeight,max=list.scrollHeight-list.clientHeight;
-      if(event.target!==thumb)list.scrollTop=Math.max(0,Math.min(max,(event.clientY-rail.getBoundingClientRect().top-thumb.offsetHeight/2)*max/travel));
+      if(event.target!==thumb)list.scrollTop=Math.max(0,Math.min(max,(event.clientY-rail.getBoundingClientRect().top-thumb.offsetHeight/2)*max/Math.max(1,travel)));
       drag={y:event.clientY,scroll:list.scrollTop,ratio:max/Math.max(1,travel)};
       rail.setPointerCapture(event.pointerId);rail.classList.add('dragging');update();
     };
@@ -148,30 +193,40 @@
       const deltas={ArrowDown:48,ArrowUp:-48,PageDown:list.clientHeight*.8,PageUp:-list.clientHeight*.8,Home:-list.scrollHeight,End:list.scrollHeight};
       if(event.key in deltas){event.preventDefault();list.scrollTop+=deltas[event.key];update();}
     };
-    update();
+    requestAnimationFrame(update);
+    return {rail,update};
+  }
+  function installTaskScrollbar() {
+    const list=document.querySelector('#tasks');
+    installScrollRail(list,{regionClass:'task-scroll-region',railClass:'task-scroll-rail',label:'Scroll chats and projects',observeAttributes:true});
+  }
+  function installMessageScrollbar() {
+    const messages=document.querySelector('#messages');
+    installScrollRail(messages,{regionClass:'message-scroll-region',railClass:'message-scroll-rail',label:'Scroll conversation',minThumb:44,observeAttributes:true});
   }
   function installSidebarSwipe(panel, backdrop, setOpen) {
     let gesture = null, ignoreClickUntil = 0;
     const clearDrag = () => {
       panel.style.removeProperty('transform'); panel.style.removeProperty('visibility');
       panel.style.removeProperty('transition'); backdrop.style.removeProperty('opacity');
+      panel.classList.remove('dragging'); backdrop.classList.remove('dragging');
     };
     document.addEventListener('touchstart', event => {
       if (event.touches.length !== 1 || !window.matchMedia('(max-width:720px)').matches || document.querySelector('dialog[open]')) return;
       const touch = event.touches[0], opened = panel.classList.contains('open');
-      if (event.target.closest('input,textarea,select,[contenteditable=true],.task-scroll-rail')) return;
+      if (event.target.closest('input,textarea,select,[contenteditable=true],.task-scroll-rail,.message-scroll-rail')) return;
       if (!opened && touch.clientX > 28) return;
       gesture = {x:touch.clientX,y:touch.clientY,opened,width:panel.getBoundingClientRect().width,claimed:false,dx:0};
     }, {passive:true});
     document.addEventListener('touchmove', event => {
       if (!gesture) return;
-      if (event.touches.length !== 1) { clearDrag(); setOpen(gesture.opened); gesture=null; return; }
+      if (event.touches.length !== 1) { finish(true); return; }
       const dx=event.touches[0].clientX-gesture.x, dy=event.touches[0].clientY-gesture.y;
       if (!gesture.claimed) {
         if (Math.abs(dy)>12 && Math.abs(dy)>=Math.abs(dx)) {gesture=null;return;}
         if (Math.abs(dx)<12 || Math.abs(dx)<Math.abs(dy)*1.4) return;
         if ((!gesture.opened && dx<0) || (gesture.opened && dx>0)) {gesture=null;return;}
-        gesture.claimed=true;
+        gesture.claimed=true;panel.classList.add('dragging');backdrop.classList.add('dragging');
       }
       event.preventDefault(); gesture.dx=dx;
       const visible=Math.max(0,Math.min(gesture.width,(gesture.opened?gesture.width:0)+dx));
@@ -184,7 +239,11 @@
       const current=gesture; gesture=null;
       if (!current.claimed) return;
       const changed=!cancelled && Math.abs(current.dx)>=Math.min(80,current.width*.25);
-      clearDrag(); setOpen(changed?!current.opened:current.opened);
+      setOpen(changed?!current.opened:current.opened);
+      // Keep the finger's last transform as the transition start, then settle to
+      // the class-based position on the next frame so there is no snap-back.
+      panel.getBoundingClientRect();
+      (window.requestAnimationFrame||((callback)=>callback()))(clearDrag);
       ignoreClickUntil=Date.now()+350;
     };
     document.addEventListener('touchend',()=>finish(false),{passive:true});
@@ -228,8 +287,23 @@
     return window.chatPresentation.markdown(text);
   }
   let selectedJobId = sessionStorage.getItem("selected_job") || "";
-  let pendingSubmission = null;
-  let pendingGuidance = null;
+  const composerDrafts=new Map();
+  try{for(const [key,value] of Object.entries(JSON.parse(sessionStorage.getItem('conversation_drafts')||'{}')))if(typeof value==='string')composerDrafts.set(key,{text:value,attachments:[]});}catch(_){}
+  let activeDraftKey=selectedJobId||`new:${document.querySelector('#workspace')?.value||'general'}`;
+  const persistComposerDrafts=()=>{const values={};for(const [key,draft] of composerDrafts)if(draft.text)values[key]=draft.text;try{sessionStorage.setItem('conversation_drafts',JSON.stringify(values));}catch(_){}};
+  function switchComposerDraft(key){
+    if(key===activeDraftKey)return;
+    const old=composerDrafts.get(activeDraftKey)||{text:'',attachments:[]};
+    old.text=promptInput.value;old.attachments=window.workspaceFeatures?.swapDraft([])||[];
+    if(old.text||old.attachments.length)composerDrafts.set(activeDraftKey,old);else composerDrafts.delete(activeDraftKey);
+    const next=composerDrafts.get(key)||{text:'',attachments:[]};
+    activeDraftKey=key;promptInput.value=next.text||'';window.workspaceFeatures?.swapDraft(next.attachments||[]);
+    resizeComposer();persistComposerDrafts();updateSendState();
+  }
+  promptInput.value=composerDrafts.get(activeDraftKey)?.text||promptInput.value;
+  promptInput.addEventListener('input',()=>{const draft=composerDrafts.get(activeDraftKey)||{attachments:[]};draft.text=promptInput.value;composerDrafts.set(activeDraftKey,draft);persistComposerDrafts();});
+  const pendingSubmissions = new Map();
+  const pendingGuidance = new Map();
   let conversationMutationEpoch = 0;
   const messageKeys = new Map();
   const deletedChatIds = new Set();
@@ -239,8 +313,11 @@
   const visibleJobs = jobs => jobs.filter(job=>!deletedChatIds.has(job.id)).map(job=>pendingChatPins.has(job.id)?{...job,pinned_at:pendingChatPins.get(job.id)}:job);
   const chatPinIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6m-5 0v6l-3 4v3h10v-3l-3-4V3M12 16v5"/></svg>';
   const messageKey = turn => messageKeys.get(turn.id) || turn.id;
+  const attachmentMarkup = record => record.kind === 'file'
+    ? `<div class="message-file"><button type="button" class="message-file-download" data-file-id="${escapeHtml(record.id)}" data-file-name="${escapeHtml(record.name)}" title="Download ${escapeHtml(record.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6"/></svg><span>${escapeHtml(record.name)}</span></button><button type="button" class="message-file-preview" data-file-id="${escapeHtml(record.id)}" data-file-name="${escapeHtml(record.name)}">Preview</button></div>`
+    : `<img data-image-id="${escapeHtml(record.id)}" alt="${escapeHtml(record.name)}" width="96" height="96">`;
   function userBubble(turn) {
-    const images=(turn.attachments||[]).map(image=>`<img data-image-id="${escapeHtml(image.id)}" alt="${escapeHtml(image.name)}" width="96" height="96">`).join('');
+    const images=(turn.attachments||[]).map(attachmentMarkup).join('');
     return `<div class="bubble user" data-message-key="${escapeHtml(messageKey(turn))}:user">${images?`<div class="message-images">${images}</div>`:''}${escapeHtml(turn.prompt)}</div>`;
   }
   function pendingBubble(turn) {
@@ -275,6 +352,7 @@
   let lastMessageSignature = "";
   let serverClockOffset = 0;
   let lastSuccessfulPoll = 0;
+  let activitySyncPending = false;
   const activityPreferences = new Map();
   function parsedItems(turn) {
     const items = [], positions = new Map(), errors = new Set();
@@ -339,14 +417,16 @@
       const active = ["running", "queued"].includes(node.dataset.state);
       const started = Date.parse(node.dataset.started), finished = Date.parse(node.dataset.finished);
       const now = Date.now() + serverClockOffset;
-      node.querySelector(".activity-clock").textContent = Number.isFinite(started) && (active || Number.isFinite(finished)) ? duration((active ? now : finished) - started) : "";
+      const disconnected = !lastSuccessfulPoll || Date.now() - lastSuccessfulPoll > 7000;
+      const uncertain = active && (activitySyncPending || disconnected || document.hidden);
+      const observed = lastSuccessfulPoll ? lastSuccessfulPoll + serverClockOffset : started;
+      node.querySelector(".activity-clock").textContent = Number.isFinite(started) && (active || Number.isFinite(finished)) ? duration((active ? (uncertain ? observed : now) : finished) - started) : "";
       const info = node.querySelector(".activity-info");
       if (!active) return;
-      const disconnected = lastSuccessfulPoll && Date.now() - lastSuccessfulPoll > 7000;
-      node.querySelector(".activity-label").textContent = disconnected ? "Connection interrupted" : node.dataset.step;
+      node.querySelector(".activity-label").textContent = activitySyncPending ? "Syncing…" : disconnected ? "Connection interrupted" : node.dataset.step;
       const last = Date.parse(node.dataset.lastOutput || node.dataset.started);
       const silent = Number.isFinite(last) ? Math.max(0, now - last) : 0;
-      info.textContent = disconnected ? "Live updates are unavailable. The task may still be running on your Mac; reconnecting automatically." : silent > 20000 ? `No new output for ${duration(silent)}. The process is still running; remaining time is unknown.` : "Live activity · elapsed time, not a countdown. Remaining time is not available.";
+      info.textContent = activitySyncPending ? "Checking the latest task status on your Mac…" : disconnected ? "Live updates are unavailable. The task may still be running on your Mac; reconnecting automatically." : silent > 20000 ? `No new output for ${duration(silent)}. The process is still running; remaining time is unknown.` : "Live activity · elapsed time, not a countdown. Remaining time is not available.";
     });
   }
   setInterval(updateActivityClocks, 1000);
@@ -354,11 +434,13 @@
     const messages = document.querySelector("#messages");
     if (!messages || !job) return;
     const turns = job.turns?.length ? job.turns : [job];
-    const signature = JSON.stringify([job.id, job.title, job.state, turns, pendingGuidance]);
+    const guidancePending=pendingGuidance.get(job.id);
+    const signature = JSON.stringify([job.id, job.title, job.state, turns, guidancePending]);
     if (signature === lastMessageSignature) return;
     const sameJob = messages.dataset.job === job.id;
     const nearBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
     const previousScroll = messages.scrollTop;
+    const savedSelection=captureMessageSelection(messages);
     const expanded = new Set([...messages.querySelectorAll("details[open]")].map((node) => node.dataset.key));
     lastMessageSignature = signature;
     const parts = [];
@@ -369,9 +451,9 @@
       continue;
     }
     const guidance = [...(turn.steers || [])];
-    if (pendingGuidance?.turnId === turn.id) guidance.push(pendingGuidance);
+    if (guidancePending?.turnId === turn.id) guidance.push(guidancePending);
     for (const message of guidance) {
-      const pictures=(message.attachments||[]).map(image=>`<img data-image-id="${escapeHtml(image.id)}" alt="${escapeHtml(image.name)}" width="96" height="96">`).join('');
+      const pictures=(message.attachments||[]).map(attachmentMarkup).join('');
       parts.push(`<div class="bubble user guidance-message" data-message-key="${escapeHtml(message.id)}:guidance">${pictures?`<div class="message-images">${pictures}</div>`:''}${escapeHtml(message.prompt)}<small>${message.pending?'Sending guidance…':'Guidance sent to this turn'}</small></div>`);
     }
     if(turn.state==='stopped'&&!turn.started_at){
@@ -434,6 +516,7 @@
     const retained=new Set(nodes);
     for(const child of [...messages.children])if(!retained.has(child))child.remove();
     nodes.forEach((node,index)=>{if(messages.children[index]!==node)messages.insertBefore(node,messages.children[index]||null);});
+    restoreMessageSelection(messages,savedSelection);
     window.workspaceFeatures?.hydrateImages(messages);
     messages.querySelectorAll("details:not(.activity)").forEach((node) => {
       node.open = sameJob && expanded.has(node.dataset.key);
@@ -459,19 +542,21 @@
   const composerActions=document.createElement('div');composerActions.className='composer-actions';
   send.replaceWith(composerActions);composerActions.append(send);
   function mergePending(jobs) {
-    if (!pendingSubmission) return jobs;
-    const pending = pendingSubmission;
-    const actual = jobs.find(job => job.id === pending.job.id);
-    if (actual?.turns?.length > pending.beforeCount && !actual.turns[pending.beforeCount]?.local_pending && actual.turns[pending.beforeCount]?.prompt === pending.turn.prompt) {
-      messageKeys.set(actual.turns[pending.beforeCount].id,pending.turn.id);
-      pendingSubmission = null;
-      return jobs;
+    let combinedJobs=jobs;
+    for(const [key,pending] of pendingSubmissions){
+      const actual=combinedJobs.find(job=>job.id===pending.job.id);
+      if(actual?.turns?.length>pending.beforeCount&&!actual.turns[pending.beforeCount]?.local_pending&&actual.turns[pending.beforeCount]?.prompt===pending.turn.prompt){
+        messageKeys.set(actual.turns[pending.beforeCount].id,pending.turn.id);
+        pendingSubmissions.delete(key);continue;
+      }
+      const combined={...pending.job,...(actual||{}),model:pending.turn.model,effort:pending.turn.effort,state:actual?.state==='running'?'running':pending.turn.state,
+        turns:[...(actual?.turns||pending.history).filter(turn=>!turn.local_pending),pending.turn]};
+      combinedJobs=actual?combinedJobs.map(job=>job.id===actual.id?combined:job):[...combinedJobs,combined];
     }
-    const combined = {...pending.job, ...(actual || {}), model:pending.turn.model, effort:pending.turn.effort, state:actual?.state==='running'?'running':pending.turn.state,
-      turns:[...(actual?.turns || pending.history).filter(turn=>!turn.local_pending), pending.turn]};
-    return actual ? jobs.map(job => job.id === actual.id ? combined : job) : [...jobs, combined];
+    return combinedJobs;
   }
-  let submitting = false;
+  const submittingChats=new Set();
+  const isSubmitting=(id=selectedJobId)=>submittingChats.has(id);
   const sendError = document.createElement("div");
   sendError.id = "sendError";
   sendError.setAttribute("role", "alert");
@@ -501,10 +586,11 @@
     const active = latestJobs.find((job) => job.id === selectedJobId);
     const uploading = Boolean(window.workspaceFeatures?.hasPendingImages());
     const hasDraft=Boolean(promptInput.value.trim()||window.workspaceFeatures?.attachmentRecords()?.length||uploading);
-    const state=composerState(active,hasDraft,uploading,submitting,stopRequests.has(selectedJobId));
+    const state=composerState(active,hasDraft,uploading,isSubmitting(),stopRequests.has(selectedJobId));
+    if(active?.cachedSummary){state.sendDisabled=true;state.steerDisabled=true;state.steerTitle='Loading this conversation before sending guidance.';}
     send.disabled=state.sendDisabled;send.dataset.action=state.action;
     send.classList.toggle('is-stop',state.action==='stop');
-    const content=state.action==='stop'&&!state.stopping&&!submitting?stopIcon:state.label;
+    const content=state.action==='stop'&&!state.stopping&&!isSubmitting()?stopIcon:state.label;
     if(send.dataset.visual!==content){send.innerHTML=content;send.dataset.visual=content;}
     send.setAttribute('aria-label',state.action==='stop'?'Stop reply and queued messages':state.label);
     send.title=state.action==='stop'?'Stop current reply and cancel queued messages':state.busy?'Queue after this reply, using the selected model':'Send message';
@@ -517,14 +603,14 @@
   async function stopCurrentRun(){
     const job=latestJobs.find(item=>item.id===selectedJobId);
     const turnIds=(job?.turns||[]).filter(t=>['running','queued'].includes(t.state)&&!t.local_pending).map(t=>t.id);
-    if(!turnIds.length||submitting||stopRequests.has(job.id))return;
+    if(!turnIds.length||isSubmitting(job.id)||stopRequests.has(job.id))return;
     stopRequests.add(job.id);conversationMutationEpoch++;sendError.hidden=true;updateSendState();
     try{
       const response=await fetch('/api/stop',{method:'POST',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},body:JSON.stringify({conversation_id:job.id,turn_ids:turnIds}),signal:AbortSignal.timeout(25000)});
       const data=await response.json();if(!response.ok)throw Error(data.error||'Stop request failed.');
       conversationMutationEpoch++;
       if(data.job){latestJobs=latestJobs.map(item=>item.id===job.id?data.job:item);if(selectedJobId===job.id)window.renderMessages(data.job);renderTaskList(latestJobs);}
-    }catch(error){sendError.textContent=`Stop not confirmed: ${error.message} Refresh the connection and check the run before retrying.`;sendError.hidden=false;}
+    }catch(error){if(selectedJobId===job.id){sendError.textContent=`Stop not confirmed: ${error.message} Refresh the connection and check the run before retrying.`;sendError.hidden=false;}}
     finally{stopRequests.delete(job.id);updateSendState();void poll().catch(()=>{});}
   }
   stopButton.onclick=stopCurrentRun;
@@ -533,56 +619,57 @@
     const turn=job?.turns?.find(item=>item.state==='running'&&item.can_steer);
     const input=document.querySelector('#prompt');
     const settings=window.workspaceFeatures?.snapshot()||{};
-    const prompt=input.value.trim()||(settings.attachments?.length?'Use these images as additional context.':'');
-    if(!turn||!prompt||submitting||steer.disabled)return;
-    submitting=true;sendError.hidden=true;
+    const prompt=input.value.trim()||(settings.attachments?.length?'Use these attachments as additional context.':'');
+    if(!turn||!prompt||isSubmitting(job.id)||steer.disabled)return;
+    submittingChats.add(job.id);sendError.hidden=true;
     conversationMutationEpoch++;
     const guidance={id:`guidance-${Date.now()}`,turnId:turn.id,prompt,attachments:window.workspaceFeatures?.attachmentRecords()||[],pending:true};
-    pendingGuidance=guidance;
-    input.value='';resizeComposer();window.workspaceFeatures?.clearImages();
+    pendingGuidance.set(job.id,guidance);
+    input.value='';composerDrafts.delete(activeDraftKey);persistComposerDrafts();resizeComposer();window.workspaceFeatures?.clearImages();
     window.renderMessages(job);updateSendState();
     try{
       const response=await fetch('/api/steer',{method:'POST',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},
         body:JSON.stringify({conversation_id:job.id,turn_id:turn.id,prompt,attachments:settings.attachments||[]}),signal:AbortSignal.timeout(45000)});
       const data=await response.json();if(!response.ok)throw Error(data.error||`HTTP ${response.status}`);
       conversationMutationEpoch++;
-      pendingGuidance=null;
+      pendingGuidance.delete(job.id);
       if(data.job){latestJobs=latestJobs.map(item=>item.id===job.id?data.job:item);if(selectedJobId===job.id)window.renderMessages(data.job);}
       void poll().catch(()=>{});
     }catch(error){
-      pendingGuidance=null;sendError.textContent=`Guidance not confirmed: ${error.message}. Check the chat before retrying.`;sendError.hidden=false;
-      if(!input.value){input.value=prompt;resizeComposer();window.workspaceFeatures?.restoreImages(guidance.attachments);}
-      lastMessageSignature='';window.renderMessages(latestJobs.find(item=>item.id===job.id));
-    }finally{submitting=false;updateSendState();}
+      pendingGuidance.delete(job.id);
+      if(selectedJobId===job.id){sendError.textContent=`Guidance not confirmed: ${error.message}. Check the chat before retrying.`;sendError.hidden=false;
+        if(!input.value){input.value=prompt;resizeComposer();window.workspaceFeatures?.restoreImages(guidance.attachments);composerDrafts.set(activeDraftKey,{text:prompt,attachments:[]});persistComposerDrafts();}
+        lastMessageSignature='';window.renderMessages(latestJobs.find(item=>item.id===job.id));}
+      else composerDrafts.set(job.id,{text:prompt,attachments:guidance.attachments});
+    }finally{submittingChats.delete(job.id);updateSendState();}
   };
   if (send) send.onclick = async () => {
     if(send.disabled)return;
     if(send.dataset.action==='stop'){await stopCurrentRun();return;}
     const settings = window.workspaceFeatures?.snapshot() || {};
-    const prompt = document.querySelector("#prompt")?.value.trim() || (settings.attachments?.length ? "Describe the attached images." : "");
+    const prompt = document.querySelector("#prompt")?.value.trim() || (settings.attachments?.length ? "Read and summarize the attachments." : "");
     const currentToken = localStorage.getItem("control_token");
     if (!prompt) return;
     if (!currentToken) {
       document.querySelector("#healthButton")?.click();
       return;
     }
-    if (send.disabled || submitting) return;
+    if (send.disabled || isSubmitting()) return;
     if (!window.workspaceFeatures?.isAvailable()) { sendError.textContent='This agent is not installed on your Mac. Select Codex.'; sendError.hidden=false; return; }
-    submitting = true;
-    conversationMutationEpoch++;
-    sendError.hidden = true;
-    updateSendState();
     const provider = document.querySelector("#claude")?.classList.contains("active") ? "claude" : "codex";
     const workspace = document.querySelector("#workspace")?.value;
     const conversationId = selectedJobId || null;
     const original = latestJobs.find(job=>job.id===conversationId);
     const history = (original?.turns || []).filter(turn=>!turn.local_pending);
     const localId = conversationId || `pending-${Date.now()}`;
+    submittingChats.add(localId);conversationMutationEpoch++;sendError.hidden=true;
     const turn = {id:`pending-turn-${Date.now()}`,local_pending:true,provider,prompt,model:settings.model||'',effort:settings.effort||'',
       attachments:window.workspaceFeatures?.attachmentRecords()||[],state:'queued',created_at:new Date().toISOString()};
-    pendingSubmission = {beforeCount:history.length,history,turn,
+    const pendingSubmission = {beforeCount:history.length,history,turn,
       job:{...(original||{}),id:localId,title:original?.title||prompt.slice(0,34),provider,workspace,model:turn.model,effort:turn.effort,created_at:original?.created_at||turn.created_at}};
+    pendingSubmissions.set(localId,pendingSubmission);
     selectedJobId = localId;
+    composerDrafts.delete(activeDraftKey);activeDraftKey=localId;persistComposerDrafts();
     latestJobs = mergePending(latestJobs);
     const input=document.querySelector('#prompt');
     input.value=''; resizeComposer();
@@ -603,30 +690,29 @@
       if(confirmed?.prompt===turn.prompt)messageKeys.set(confirmed.id,turn.id);
       const messages=document.querySelector('#messages');
       if(messages.dataset.job===localId)messages.dataset.job=data.job_id;
-      if(pendingSubmission)pendingSubmission.job.id=data.job_id;
+      if(pendingSubmissions.get(localId)===pendingSubmission){pendingSubmissions.delete(localId);if(!data.job){pendingSubmission.job.id=data.job_id;pendingSubmissions.set(data.job_id,pendingSubmission);}}
       latestJobs=latestJobs.map(job=>job.id===localId?{...job,id:data.job_id}:job);
       if(selectedJobId===localId){selectedJobId=data.job_id;sessionStorage.setItem('selected_job',selectedJobId);}
+      if(activeDraftKey===localId)activeDraftKey=data.job_id;
       if(data.job){
-        pendingSubmission=null;
         latestJobs=latestJobs.map(job=>job.id===data.job_id?data.job:job);
         if(selectedJobId===data.job_id)window.renderMessages(data.job);
         renderTaskList(latestJobs);
       }
       void poll().catch(()=>{});
     } catch (error) {
-      sendError.textContent = `Could not send: ${error.message || error}`;
-      sendError.hidden = false;
-      if(pendingSubmission){
+      if(selectedJobId===localId){sendError.textContent = `Could not send: ${error.message || error}`;sendError.hidden = false;}
+      if(pendingSubmissions.get(localId)===pendingSubmission){
         pendingSubmission.turn.state='failed';
         latestJobs=mergePending(latestJobs.map(job=>job.id===localId?{...job,turns:history}:job));
         if(selectedJobId===localId){
           window.renderMessages(latestJobs.find(job=>job.id===localId));
-          if(!input.value){input.value=prompt;resizeComposer();window.workspaceFeatures?.restoreImages(turn.attachments);}
+          if(!input.value){input.value=prompt;resizeComposer();window.workspaceFeatures?.restoreImages(turn.attachments);composerDrafts.set(activeDraftKey,{text:prompt,attachments:[]});persistComposerDrafts();}
           if(!conversationId){selectedJobId='';sessionStorage.removeItem('selected_job');}
         }
       }
     } finally {
-      submitting = false;
+      submittingChats.delete(localId);
       updateSendState();
     }
   };
@@ -766,16 +852,26 @@
     const select = document.querySelector("#workspace");
     let button = document.querySelector("#workspacePicker");
     if (!select) return;
+    const heading=document.querySelector('.chat-heading');
+    let context=document.querySelector('#workspaceContext');
+    if(!context){context=document.createElement('div');context.id='workspaceContext';context.className='workspace-context';heading.prepend(context);}
+    const actions=document.querySelector('#chatHeadActions');
+    if(actions){const provider=actions.querySelector('.provider');if(provider)actions.replaceWith(provider);else actions.remove();}
     if (!button) {
-      button = document.createElement("span");
+      button = document.createElement("button");
       button.id = "workspacePicker";
-      document.querySelector('.chat-heading').prepend(button);
+      button.type = "button";
+      context.append(button);
     }
+    let files=document.querySelector('#browseProjectFiles');
+    files?.remove();
+    context.append(button);
     const name = projectName(select.value);
     button.innerHTML = `${select.value === 'general' ? '' : folderIcon}<span>${escapeHtml(name)}</span>`;
-    button.title = select.value === 'general' ? 'General chat · no project selected' : select.value;
-    button.setAttribute("aria-label", `Project: ${name}`);
-    document.querySelector('.chat-heading').prepend(button);
+    button.disabled=select.value==='general';
+    button.title = select.value === 'general' ? 'General chat · no project selected' : `Browse files in ${name}`;
+    button.setAttribute("aria-label", select.value==='general'?`Project: ${name}`:`Browse files in ${name}`);
+    button.onclick=button.disabled?null:()=>window.workspaceFeatures?.openFiles(select.value);
   }
   function askText(title, placeholder) {
     return new Promise((resolve) => {
@@ -882,7 +978,9 @@
     syncWorkspacePicker();
   }
   function openJob(job) {
+    switchComposerDraft(job.id);
     selectedJobId = job.id;
+    conversationMutationEpoch++;
     sessionStorage.setItem("selected_job", selectedJobId);
     lastJobsSignature = ""; lastMessageSignature = "";
     setProvider(job.provider || "codex");
@@ -895,9 +993,12 @@
     renderTaskList(latestJobs);
     saveWorkspaceSnapshot(latestJobs,lastWorkspaceData);
     window.closeTaskSidebar?.();
+    if(job.cachedSummary){cancelPoll();void poll(true);}
   }
   function newConversation(path='general', keepImages=false, keepSidebar=false) {
-    if(pendingSubmission?.turn.state==='failed')pendingSubmission=null;
+    if(pendingSubmissions.get(selectedJobId)?.turn.state==='failed')pendingSubmissions.delete(selectedJobId);
+    const newKey=`new:${path}`;switchComposerDraft(newKey);
+    composerDrafts.delete(newKey);promptInput.value='';if(!keepImages)window.workspaceFeatures?.clearImages();persistComposerDrafts();
     selectWorkspace(path);
     selectedJobId = ""; sessionStorage.removeItem("selected_job");
     lastJobsSignature = ""; lastMessageSignature = "";
@@ -907,8 +1008,6 @@
     document.querySelector("#chatTitle").textContent = "New chat";
     document.querySelector("#chatMeta").textContent = "";
     document.querySelector("#chatMeta").className = "meta";
-    document.querySelector("#prompt").value = "";
-    if(!keepImages) window.workspaceFeatures?.clearImages();
     resizeComposer();
     renderTaskList(latestJobs);
     sendError.hidden = true;
@@ -929,7 +1028,7 @@
     conversationMutationEpoch++;
     deletedChatIds.add(job.id);
     latestJobs=visibleJobs(latestJobs);
-    if(pendingSubmission?.job.id===job.id)pendingSubmission=null;
+    pendingSubmissions.delete(job.id);pendingGuidance.delete(job.id);
     if(sessionStorage.getItem('pending_job')===job.id)sessionStorage.removeItem('pending_job');
     dialog.close();
     if(selectedJobId===job.id)newConversation('general',false,true);
@@ -1002,13 +1101,13 @@
       dialog.querySelector('h2').textContent=rename?'Rename chat':'Delete chat';
       dialog.setAttribute('aria-label',rename?'Rename chat':'Delete chat');
       dialog.querySelector('header button').setAttribute('aria-label',rename?'Close rename chat':'Close delete chat');
-      content.innerHTML = `<form>${rename ? '<label for="chatRename">Chat name</label><input id="chatRename" maxlength="80" required autocomplete="off">' : '<p>Delete this chat from Projects and Recent?</p><p class="project-hint">The conversation is deleted everywhere in this web workspace. Project files, Git commits and CLI history stay on your Mac.</p>'}<p class="dialog-error" role="alert" hidden></p><div class="dialog-actions"><button type="button" data-cancel>Cancel</button><button type="submit" class="${rename ? "primary" : "danger"}">${rename ? "Save" : "Delete chat"}</button></div></form>`;
-      if (rename) { const input=content.querySelector("input");input.value=job.title||"";input.focus({preventScroll:true});input.setSelectionRange(0,0);input.scrollLeft=0; }
+      content.innerHTML = `<form>${rename ? '<label for="chatRename">Chat name</label><textarea id="chatRename" rows="3" maxlength="80" required autocomplete="off" spellcheck="false"></textarea>' : '<p>Delete this chat from Projects and Recent?</p><p class="project-hint">The conversation is deleted everywhere in this web workspace. Project files, Git commits and CLI history stay on your Mac.</p>'}<p class="dialog-error" role="alert" hidden></p><div class="dialog-actions"><button type="button" data-cancel>Cancel</button><button type="submit" class="${rename ? "primary" : "danger"}">${rename ? "Save" : "Delete chat"}</button></div></form>`;
+      if (rename) { const input=content.querySelector("textarea");input.value=job.title||"";input.focus({preventScroll:true}); }
       content.querySelector("[data-cancel]").onclick = () => dialog.close();
       content.querySelector("form").onsubmit = async (event) => {
         event.preventDefault();
         if(!rename){void removeChatEverywhere(job,dialog);return;}
-        const title = content.querySelector("input").value.trim().slice(0,80);
+        const title = content.querySelector("textarea").value.replace(/\s+/g,' ').trim().slice(0,80);
         if (!title) return;
         void renameChat(job,title,dialog);
       };
@@ -1113,12 +1212,8 @@
     dialog.querySelector('[data-new]').onclick=()=>{dialog.close();newConversation(path);};
     if(path!=='general'){
       const gitButton=document.createElement('button');gitButton.type='button';
-      gitButton.innerHTML=icon('<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 8v8m12-8a10 10 0 0 1-10 10"/>')+'<span>Git setup</span>';
+      gitButton.innerHTML=icon('<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 8v8m12-8a10 10 0 0 1-10 10"/>')+'<span>Git & GitHub</span>';
       dialog.querySelector('[data-new]').after(gitButton);gitButton.onclick=()=>{dialog.close();openGitSetup(path);};
-      const pushButton=document.createElement('button');pushButton.type='button';pushButton.disabled=running;
-      pushButton.innerHTML=icon('<path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/>')+'<span>Push commits</span>';
-      pushButton.title=running?'Wait for project tasks to finish':'Review repository, branch and commits before pushing';
-      gitButton.after(pushButton);pushButton.onclick=()=>{dialog.close();openPushDialog(path);};
     }
     const save=values=>saveProjectSettings(path,values,dialog);
     const failure=error=>{const node=dialog.querySelector('.dialog-error');node.textContent=error.message;node.hidden=false;position();};
@@ -1171,45 +1266,16 @@
     };document.body.append(dialog);dialog.showModal();
   }
   function openGitSetup(workspace) {
-    if(!workspace||workspace==='general'||document.querySelector('.git-setup'))return;
-    const dialog=document.createElement('dialog');dialog.className='project-dialog push-dialog git-setup';dialog.setAttribute('aria-label','Git setup');
-    dialog.innerHTML='<header><div><h2>Git & GitHub</h2><p class="git-subtitle">Version history, then cloud backup.</p></div></header><div class="git-setup-body"><p class="project-hint" role="status">Checking project…</p></div><p class="dialog-error" role="alert" hidden></p><footer class="dialog-actions"><button type="button" data-close>Done</button></footer>';
-    const body=dialog.querySelector('.git-setup-body'),error=dialog.querySelector('.dialog-error'),close=dialog.querySelector('[data-close]');let busy=false;
-    const request=async(action,values={})=>{
-      if(busy)return;busy=true;error.hidden=true;close.disabled=true;body.querySelectorAll('button').forEach(b=>b.disabled=true);
-      try{const response=await fetch('/api/git/setup',{method:'POST',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},body:JSON.stringify({workspace,action,...values}),signal:AbortSignal.timeout(45000)});const state=await response.json();if(!response.ok)throw Error(state.error||'Git setup failed.');render(state);}
-      catch(reason){error.textContent=reason.message;error.hidden=false;if(!body.querySelector('section'))body.innerHTML='<p class="project-hint">Could not load project settings.</p><button type="button" data-retry>Try again</button>';body.querySelector('[data-retry]')?.addEventListener('click',()=>request('status'));}
-      finally{busy=false;close.disabled=false;body.querySelectorAll('button').forEach(b=>b.disabled=false);}
-    };
-    const render=state=>{
-      if(!dialog.isConnected)return;
-      const current=!state.is_git?0:!state.name||!state.email||!state.has_commit?1:!state.remotes.length?2:3;
-      const completed=[Boolean(state.is_git),Boolean(state.has_commit),Boolean(state.remotes?.length)];
-      body.innerHTML=`<div class="git-project"><strong>${escapeHtml(projectName(workspace))}</strong><span class="git-root">${escapeHtml(state.root)}</span></div><ol class="git-steps" aria-label="Setup progress">${['Local Git','Commit','GitHub'].map((name,index)=>`<li class="${completed[index]?'done':current===index?'current':''}"><span>${completed[index]?'✓':index+1}</span>${name}</li>`).join('')}</ol>`;
-      const help='<details class="git-help"><summary>When should I add .gitignore?</summary><p>It excludes local secrets and generated files from new commits: .env, virtual environments, dependencies and caches.</p><p><strong>Existing Mac project:</strong> keep the GitHub repository empty. Add or review .gitignore locally before the first commit.</p><p><strong>Starting on GitHub:</strong> choose a language template, then clone that repository to your Mac.</p><p>Ignore rules do not remove files already tracked by Git. .gitignore itself should normally be committed.</p></details>';
-      if(!state.is_git){
-        body.innerHTML+=`<section class="git-card"><h3>Start local version history</h3><p class="project-hint">Create a repository on branch <strong>main</strong>. Your files stay on this Mac.</p><div class="git-fact"><span>.gitignore</span><strong>${state.ignore_exists?'Existing rules preserved':'Default rules will be added'}</strong></div><button type="button" class="primary" data-init>Initialize Git</button></section>${help}<p class="git-footnote">No files are committed or uploaded by this step.</p>`;
-        body.querySelector('[data-init]').onclick=()=>request('init');return;
+    if(!workspace||workspace==='general')return;
+    window.gitManager.open({
+      workspace, name:projectName(workspace),
+      onPush:()=>openPushDialog(workspace),
+      onPrepare:()=>{
+        newConversation(workspace);setProvider('codex');
+        promptInput.value='请检查这个项目的 Git 状态，排除密钥、环境文件、依赖、缓存和不适合提交的大文件。检查已有改动并运行相关测试；没有阻碍时，仅暂存确认属于本次任务的文件并创建本地 commit。不要 push，也不要修改 GitHub 仓库。';
+        resizeComposer();updateSendState();promptInput.focus();
       }
-      body.innerHTML+=`<div class="git-facts"><div class="git-fact"><span>Branch</span><strong>${escapeHtml(state.branch||'Detached HEAD')}</strong></div><div class="git-fact"><span>History</span><strong>${state.has_commit?'Commits saved':'First commit needed'}</strong></div><div class="git-fact"><span>.gitignore</span><strong>${state.ignore_exists?'Present · review rules':'Missing · add before commit'}</strong></div></div>`;
-      if(state.in_parent){body.innerHTML+='<p class="project-hint">This folder belongs to the parent repository shown above. Open that root folder to change its Git settings.</p>';return;}
-      if(!state.name||!state.email){
-        body.innerHTML+='<section class="git-card"><h3>Who is making the commits?</h3><form data-identity><label>Name<input name="name" required maxlength="254" autocomplete="name"></label><label>Email<input name="email" type="email" required maxlength="254" autocomplete="email"></label><p class="project-hint">This repository only. A GitHub no-reply email is fine.</p><button type="submit" class="primary">Save author</button></form></section>';
-      }
-      if(!state.has_commit){body.innerHTML+='<section class="git-card"><h3>Prepare the first commit</h3><p class="project-hint">Have Codex review files, ignore rules and tests before recording the first version.</p><button type="button" data-prepare>Draft a request to Codex</button></section>';}
-      if(!state.remotes.length){
-        body.innerHTML+=`<details class="git-connect" ${current===2?'open':''}><summary>Connect GitHub <span>Optional</span></summary><section class="git-card"><div class="git-fact"><span>Suggested name</span><strong>${escapeHtml(state.suggested_name)}</strong></div><a class="git-create-link" href="https://github.com/new" target="_blank" rel="noopener noreferrer">Create empty repository ↗</a><div class="git-options"><div><span>Visibility</span><b>Private recommended</b></div><div><span>README</span><b>Off</b></div><div><span>.gitignore template</span><b>None</b></div><div><span>License</span><b>None</b></div></div><form data-connect><label>Repository URL<input name="url" type="text" required placeholder="https://github.com/you/project.git" autocomplete="off" autocapitalize="none" spellcheck="false"></label><button type="submit" class="primary">Check & connect</button></form><p class="git-footnote">Uses your Mac’s Git credentials. Connecting does not upload files.</p></section></details>`;
-      }else{
-        body.innerHTML+=`<section class="git-card"><h3>Remote configured</h3>${state.remotes.map(remote=>`<div class="git-remote"><strong>${escapeHtml(remote.name)}</strong><span>${escapeHtml(remote.url)}</span></div>`).join('')}<p class="git-footnote">Push checks access and branch history again before uploading.</p>${state.has_commit?'<button type="button" class="primary" data-preview>Review push</button>':''}</section>`;
-      }
-      body.innerHTML+=help;
-      // innerHTML appends recreate elements: bind forms after the complete render.
-      const identity=body.querySelector('[data-identity]');if(identity){identity.elements.name.value=state.name;identity.elements.email.value=state.email;identity.onsubmit=event=>{event.preventDefault();request('identity',{name:identity.elements.name.value,email:identity.elements.email.value});};}
-      const connect=body.querySelector('[data-connect]');if(connect)connect.onsubmit=event=>{event.preventDefault();request('connect',{url:connect.elements.url.value.trim()});};
-      body.querySelector('[data-preview]')?.addEventListener('click',()=>{dialog.close();dialog.remove();openPushDialog(workspace);});
-      body.querySelector('[data-prepare]')?.addEventListener('click',()=>{dialog.close();newConversation(workspace);setProvider('codex');promptInput.value='请检查这个项目的 Git 状态和 .gitignore，排除密钥、环境文件、依赖、缓存以及不适合提交的大文件。检查已有改动，运行相关测试；没有阻碍时，仅暂存确认属于这个项目的文件并创建首次本地 commit。不要 push，也不要修改 GitHub 仓库。';resizeComposer();updateSendState();promptInput.focus();});
-    };
-    close.onclick=()=>{if(!busy)dialog.close();};dialog.oncancel=event=>{if(busy)event.preventDefault();};dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();request('status');
+    });
   }
   function openPushDialog(workspace) {
     if(!workspace||workspace==='general'||document.querySelector('.push-dialog'))return;
@@ -1232,35 +1298,39 @@
     };
     check.onclick=preview;close.onclick=()=>{if(!busy)dialog.close();};dialog.oncancel=event=>{if(busy)event.preventDefault();};dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();preview();
   }
-  async function decorate() {
+  async function decorate(signal) {
     if(folderRenamePending)return;
     const requestEpoch=conversationMutationEpoch;
     const token = localStorage.getItem("control_token");
     if (!token) return;
-    const headers={Authorization:`Bearer ${token}`};
-    const workspaceRequest=fetch('/api/workspaces',{headers,signal:AbortSignal.timeout(15000)}).then(async response=>response.ok?await response.json():null).catch(()=>null);
-    const response = await fetch("/api/jobs", { headers,signal:AbortSignal.timeout(15000) });
+    const headers={Authorization:`Bearer ${token}`,'X-Selected-Chat':selectedJobId};
+    const workspaceRequest=Date.now()-workspaceRefreshedAt>15000
+      ? fetch('/api/workspaces',{headers,signal,cache:'no-store'}).then(async response=>{if(!response.ok)return null;workspaceRefreshedAt=Date.now();return response.json();}).catch(()=>null)
+      : Promise.resolve(null);
+    const response = await fetch("/api/jobs", { headers,signal,cache:'no-store' });
+    if(signal.aborted)return;
     if (!response.ok) {if(response.status===401)localStorage.removeItem('workspace_snapshot');return;}
     const payload = await response.json();
-    if(requestEpoch!==conversationMutationEpoch)return;
+    if(signal.aborted||requestEpoch!==conversationMutationEpoch)return;
     lastSuccessfulPoll = Date.now();
+    activitySyncPending = false;
     if (payload.server_time) serverClockOffset = Date.parse(payload.server_time) - Date.now();
     const jobs = visibleJobs(mergePending(payload.jobs || []));
     latestJobs = jobs;
     renderTaskList(jobs);
     const immediate=jobs.find(job=>job.id===selectedJobId);
-    if(immediate)window.renderMessages(immediate);
+    if(immediate&&!immediate.cachedSummary)window.renderMessages(immediate);
     else if(!selectedJobId){document.querySelector('#messages').innerHTML='<div class="welcome"><h3>What would you like to do?</h3><p>Ask a question here, or open a project from the sidebar.</p></div>';}
     document.querySelector('#historySync')?.remove();
     const workspaceData=mergeProjectSettings(await workspaceRequest || lastWorkspaceData);
-    if(requestEpoch!==conversationMutationEpoch)return;
+    if(signal.aborted||requestEpoch!==conversationMutationEpoch)return;
     lastWorkspaceData=workspaceData;
     hiddenProjects=new Set([...(workspaceData.hidden||[]),...removingProjects]);
     projectSettings=workspaceData.settings||{};
     rememberedProjects.clear();(workspaceData.workspaces||[]).forEach(item=>rememberedProjects.add(item.id));
     renderTaskList(jobs);
     const selectedJob = jobs.find((job) => job.id === selectedJobId);
-    if (selectedJob) {
+    if (selectedJob&&!selectedJob.cachedSummary) {
       // Polling updates history only. The composer owns the next reply's model.
       // A pending chat receiving its server ID is not a user switching chats.
       window.renderMessages(selectedJob);
@@ -1273,6 +1343,7 @@
       if(![...workspaceSelect.options].some(option=>option.value===previous))workspaceSelect.add(new Option(projectName(previous),previous));
       if ([...workspaceSelect.options].some((option) => option.value === previous)) workspaceSelect.value = previous;
       workspaceSelect.onchange = () => {
+        if(!selectedJobId)switchComposerDraft(`new:${workspaceSelect.value}`);
         localStorage.setItem("selected_workspace", workspaceSelect.value);
         syncWorkspacePicker(); renderTaskList(latestJobs);
       };
@@ -1312,7 +1383,8 @@
       log.dataset.formatted = "1";
     });
   }
-  let polling = false;
+  let polling = null;
+  let lastPollStarted=0,workspaceRefreshedAt=0;
   let lastWorkspaceData={workspaces:[],hidden:[],settings:{}};
   let snapshotSignature='';
   const cacheScope=()=>{let hash=2166136261;for(const char of localStorage.getItem('control_token')||'')hash=Math.imul(hash^char.charCodeAt(0),16777619);return hash>>>0;};
@@ -1340,12 +1412,46 @@
       const notice=document.createElement('span');notice.id='historySync';notice.textContent='Syncing…';document.querySelector('.top-left').append(notice);
     }catch(_){localStorage.removeItem('workspace_snapshot');}
   }
-  const poll = async () => {
-    if (polling) return;
-    polling = true;
-    try { await decorate(); } catch (_) { /* Connection status is handled by updateHealth. */ }
-    finally { polling = false; }
+  // A suspended mobile fetch must not block a fresh foreground request.
+  function cancelPoll() {
+    if (!polling) return;
+    clearTimeout(polling.timeout);
+    polling.controller.abort();
+    polling = null;
+  }
+  const poll = async (force=false) => {
+    if (polling || document.hidden) return;
+    const active=latestJobs.some(job=>['running','queued'].includes(job.state));
+    if(!force&&Date.now()-lastPollStarted<(active?1200:5000))return;
+    lastPollStarted=Date.now();
+    const request = {controller:new AbortController(), started:Date.now()};
+    request.timeout = setTimeout(() => request.controller.abort(),15000);
+    polling = request;
+    try { await decorate(request.controller.signal); } catch (_) { /* Connection status is handled by updateHealth. */ }
+    finally {
+      clearTimeout(request.timeout);
+      // An aborted background request may settle after its replacement.
+      if (polling === request) polling = null;
+    }
   };
+  function resumeLiveUpdates() {
+    if (document.hidden) return;
+    // Safari can emit visibilitychange, pageshow and focus together.
+    if (polling && Date.now() - polling.started < 500) return;
+    cancelPoll();
+    activitySyncPending = true;
+    updateActivityClocks();
+    void poll(true);
+    void updateHealth();
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { cancelPoll(); activitySyncPending = true; }
+    else resumeLiveUpdates();
+  });
+  window.addEventListener('pagehide', () => { cancelPoll(); activitySyncPending = true; });
+  window.addEventListener('pageshow', resumeLiveUpdates);
+  window.addEventListener('focus', resumeLiveUpdates);
+  window.addEventListener('online', resumeLiveUpdates);
   restoreWorkspaceSnapshot();
   poll();
   if(localStorage.getItem('control_token')) window.workspaceFeatures?.loadModels().catch(()=>{});

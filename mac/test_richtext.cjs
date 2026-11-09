@@ -11,6 +11,16 @@ const hostile=markdown('<script>alert(1)</script>\n\n[x](javascript:alert(1))\n\
 assert.ok(!hostile.includes('<script>'));
 assert.ok(!hostile.includes('href="javascript:'));
 assert.ok(!hostile.includes('<img'));
+const absoluteFile=markdown('[app.py](/Users/chelsea/My%20Project/app.py:42)');
+assert.ok(absoluteFile.includes('data-local-file="/Users/chelsea/My Project/app.py"'));
+assert.ok(absoluteFile.includes('data-local-line="42"'));
+assert.ok(!absoluteFile.includes('target="_blank"'));
+const relativeFile=markdown('[README](./docs/README.md#L7)');
+assert.ok(relativeFile.includes('data-local-file="./docs/README.md"'));
+assert.ok(relativeFile.includes('data-local-line="7"'));
+assert.ok(markdown('[report](./reports/results.pdf)').includes('data-local-file="./reports/results.pdf"'));
+const webLink=markdown('[OpenAI](https://openai.com/)');
+assert.ok(webLink.includes('target="_blank"'));
 const progress={type:'agent_message',text:'I will inspect it.'},tool={type:'command_execution'},final={type:'agent_message',text:'Done'};
 assert.equal(splitResponse([progress,tool,final],'running').final,null);
 assert.equal(splitResponse([progress,tool,final],'succeeded').final,final);

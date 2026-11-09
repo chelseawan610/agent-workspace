@@ -1,0 +1,18 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const source=fs.readFileSync(__dirname+'/static/ui.js','utf8');
+const code=source.slice(source.indexOf('  function installMessageTextSelection('),source.indexOf('  function captureMessageSelection('));
+let handler,selected=null,added=null,removed=0;
+const messages={addEventListener:(type,fn)=>{if(type==='dblclick')handler=fn;}};
+const range={selectNodeContents:block=>selected=block};
+const selection={removeAllRanges:()=>removed++,addRange:value=>added=value};
+const context=vm.createContext({window:{getSelection:()=>selection},document:{createRange:()=>range}});
+vm.runInContext(code,context);context.installMessageTextSelection(messages);
+const block={textContent:'A complete paragraph'};
+const textTarget={closest:selector=>selector.startsWith('a,button')?null:block};
+handler({button:0,target:textTarget});
+assert.equal(selected,block);assert.equal(added,range);assert.equal(removed,1);
+selected=null;
+const linkTarget={closest:selector=>selector.startsWith('a,button')?{}:block};
+handler({button:0,target:linkTarget});
+assert.equal(selected,null,'Interactive controls keep their native double-click behavior');
+console.log('Message double-click selects one complete text block without hijacking controls.');

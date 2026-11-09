@@ -42,12 +42,12 @@ def main():
     shutil.copy2(source / "desktop_features.py", runtime / "desktop_features.py")
     shutil.copy2(source / "claude_provider.py", runtime / "claude_provider.py")
     shutil.copy2(source / "codex_live.py", runtime / "codex_live.py")
-    for filename in ('git_actions.py', 'codex_project_policy.md'):
+    for filename in ('git_actions.py', 'github_actions.py', 'codex_project_policy.md'):
         if (runtime / filename).exists():
             shutil.copy2(runtime / filename, backup / filename)
         shutil.copy2(source / filename, runtime / filename)
     shutil.copytree(source / 'static' / 'vendor', runtime / 'static' / 'vendor', dirs_exist_ok=True)
-    for filename in ("ui.js", "ui.css", "index.html", "auth.js", "manifest.webmanifest", "icon.svg", "apple-touch-icon.png", "workspace.js", "workspace.css", "richtext.js"):
+    for filename in ("ui.js", "ui.css", "git-ui.js", "index.html", "auth.js", "manifest.webmanifest", "icon.svg", "apple-touch-icon.png", "workspace.js", "workspace.css", "richtext.js"):
         shutil.copy2(source / "static" / filename, runtime / "static" / filename)
     subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/com.chelsea.agent-control-plane"], check=True)
     print(f"Deployed. Preserved {len(jobs)} chats. Backup: {backup}")

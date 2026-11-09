@@ -47,6 +47,7 @@ def setup_status(workspace):
             'branch': git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD', allowed=(0,1))[0],
             'has_commit': git(root, 'rev-parse', '--verify', 'HEAD', allowed=(0,128))[1] == 0,
             'ignore_exists': (Path(root)/'.gitignore').is_file(),
+            'changed_files': len(git(root, 'status', '--porcelain')[0].splitlines()),
             'name': git(root, 'config', '--get', 'user.name', allowed=(0,1))[0],
             'email': git(root, 'config', '--get', 'user.email', allowed=(0,1))[0], 'remotes': remotes}
 
@@ -92,7 +93,8 @@ def setup(workspace, action, body):
                 raise ValueError('Paste a GitHub HTTPS or SSH repository URL, without credentials or query parameters.')
             refs = git(workspace, 'ls-remote', '--', url)[0]
             if refs:
-                raise ValueError('This remote already contains history. Clone it as a project, or ask Codex to review how to connect the existing histories. For a new project, create an empty GitHub repository.')
+                # Existing histories need review, never an implicit merge or reset.
+                raise ValueError('This remote already contains history. Use Open project → From GitHub to clone it separately, or ask Codex to compare the existing histories before connecting.')
             git(workspace, 'remote', 'add', 'origin', url)
         else:
             raise ValueError('Unknown Git setup action.')

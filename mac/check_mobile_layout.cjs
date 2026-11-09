@@ -1,0 +1,30 @@
+// Read-only live layout check: fills and clears a draft, never sends a task.
+const fs=require('node:fs'),assert=require('node:assert/strict');
+const {chromium}=require('playwright');
+(async()=>{
+ const browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE});
+ const context=await browser.newContext({viewport:{width:430,height:932},isMobile:true,hasTouch:true,deviceScaleFactor:3});
+ const env=fs.readFileSync(process.env.HOME+'/agent-control-plane-runtime/.env','utf8');
+ const token=env.match(/^(?:export )?CONTROL_TOKEN=(.*)$/m)[1].trim().replace(/^['"]|['"]$/g,'');
+ await context.addInitScript(value=>localStorage.setItem('control_token',value),token);
+ const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto('http://127.0.0.1:8000/');
+ await page.getByRole('textbox',{name:'Message Codex',exact:true}).waitFor();
+ await page.getByRole('textbox',{name:'Message Codex',exact:true}).fill('Layout check — unsent draft');
+ const measure=()=>page.evaluate(()=>{const c=document.querySelector('.composer').getBoundingClientRect(),m=document.querySelector('#messages').getBoundingClientRect();return {width:innerWidth,viewport:visualViewport.height,composerBottom:c.bottom,gap:visualViewport.height-c.bottom,messagesBottom:m.bottom,composerTop:c.top,overflow:document.documentElement.scrollWidth>innerWidth};});
+ let value=await measure();console.log('430×932 browser viewport:',value);assert.ok(Math.abs(value.gap-12)<1);assert.equal(value.overflow,false);
+ await page.screenshot({path:'/tmp/agent-workspace-iphone15pm.png'});
+ await page.setViewportSize({width:430,height:520});await page.waitForTimeout(200);
+ value=await measure();assert.ok(Math.abs(value.gap-10)<1);assert.ok(value.messagesBottom<=value.composerTop+1);console.log('Keyboard-sized viewport:',value);
+ await page.screenshot({path:'/tmp/agent-workspace-iphone15pm-keyboard.png'});
+ await page.getByRole('textbox',{name:'Message Codex',exact:true}).fill('');
+ await page.setViewportSize({width:430,height:932});
+ await page.getByRole('button',{name:'Open sidebar',exact:true}).click();
+ await page.getByRole('button',{name:'Projects',exact:true}).click();
+ await page.getByRole('button',{name:'Project options: agent-control',exact:true}).click();
+ await page.getByRole('button',{name:'Git & GitHub',exact:true}).click();
+ await page.getByRole('button',{name:'Create repository',exact:true}).waitFor();
+ assert.equal(await page.getByText(/gitignore/i).count(),0);
+ await page.screenshot({path:'/tmp/agent-workspace-git-live.png'});
+ assert.deepEqual(errors,[]);await browser.close();console.log('Live mobile layout and Git panel passed.');
+})().catch(e=>{console.error(e);process.exit(1)});
