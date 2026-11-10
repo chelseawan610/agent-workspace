@@ -484,8 +484,6 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
 
     def worker() -> None:
         process = None
-        timer = None
-        timed_out = threading.Event()
         def update(**values):
             with JOB_LOCK:
                 if turn.get('stop_requested'):
@@ -552,12 +550,6 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
                     return
                 process = subprocess.Popen(command, cwd=workdir, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True, **process_options)
                 ACTIVE_RUNS[turn['id']] = ProcessRun(process)
-            def timeout():
-                timed_out.set()
-                process.kill()
-            timer = threading.Timer(900, timeout)
-            timer.daemon = True
-            timer.start()
             process.stdin.write(input_text)
             process.stdin.close()
             for line in process.stdout or []:
@@ -573,9 +565,7 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
                 code = code or 1
                 if not stream.finished:
                     update(output=turn['output'] + json.dumps({'type': 'error', 'message': 'Claude ended without a completed response. Check your API account and connection.'}) + '\n')
-            if timed_out.is_set():
-                update(output=turn["output"] + "\nAgent timed out after 15 minutes.")
-            update(state="succeeded" if code == 0 and not timed_out.is_set() else "failed", returncode=code)
+            update(state="succeeded" if code == 0 else "failed", returncode=code)
         except FileNotFoundError:
             message = f'{provider.title()} CLI is not installed or its executable path is not configured on this Mac.'
             update(state="failed", error={'kind':'launch','message':message}, output=turn['output']+'\n'+message)
@@ -583,8 +573,6 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
             message = str(exc)
             update(state="failed", error={'kind':'execution','message':message}, output=turn["output"] + "\n" + message)
         finally:
-            if timer:
-                timer.cancel()
             if process:
                 if process.poll() is None:
                     process.kill()

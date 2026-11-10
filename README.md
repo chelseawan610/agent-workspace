@@ -113,7 +113,7 @@ cd /Users/chelsea/Desktop/agent-control-plane/vps
 
 Use **project ⋯ → Git & GitHub** for local status, GitHub connection and push. The panel shows the current branch, uncommitted file count and remote destination. **Review & commit with Codex** prepares a message for review; it does not send it automatically. Project implementation tasks automatically commit their own verified changes when Git is initialized and the work can be separated safely. If the folder is not a Git repository, the agent reports that it could not commit. Service-owned folders cannot be physically renamed; **Rename display name** remains available.
 
-Failed turns retain their original status and output. Connector errors, authentication failures, rate limits, service restarts and execution timeouts are explained in the chat. A phone disconnect does not itself stop the Mac worker; the Mac must stay awake and connected. Runs currently have a 15-minute execution limit.
+Failed turns retain their original status and output. Connector errors, authentication failures, rate limits, service restarts and earlier execution timeouts are explained in the chat. A phone disconnect does not itself stop the Mac worker; the Mac must stay awake and connected. Agent runs have no fixed 15-minute execution limit; use Stop to end a run manually.
 
 ## Chat controls
 

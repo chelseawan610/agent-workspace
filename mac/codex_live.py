@@ -163,9 +163,7 @@ class LiveRun:
                 self.interrupt()
             if on_ready and not self.done.is_set() and not self.stop_requested.is_set():
                 on_ready()
-            if not self.done.wait(900):
-                self.request('turn/interrupt', {'threadId':self.thread_id, 'turnId':self.turn_id}, timeout=5)
-                raise ValueError('Agent timed out after 15 minutes.')
+            self.done.wait()
             if self.failure:
                 raise ValueError(self.failure)
             self.emit({'type':'turn.completed'})

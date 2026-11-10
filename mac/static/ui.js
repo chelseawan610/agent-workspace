@@ -382,7 +382,7 @@
     if(/NoneType.*str|unsupported operand type/.test(error))return 'The web connector stopped while reading tool output. This parsing bug has been fixed. Send a follow-up to continue; existing file changes may already be present.';
     if(/\b429\b|rate.?limit|too many requests/i.test(error))return 'The model service returned a rate limit (429). Try again later or choose another model.';
     if(/\b401\b|unauthorized|authentication/i.test(error))return 'The agent could not authenticate with its model service. Check the agent login on your Mac.';
-    if(/timed out after 15 minutes/i.test(error))return 'This run reached the 15-minute execution limit. Its progress is saved; send a follow-up to continue.';
+    if(/timed out after 15 minutes/i.test(error))return 'This earlier run was stopped by the former 15-minute execution limit. Its progress is saved; send a follow-up to continue.';
     if(/Service restarted|service restarted/i.test(error))return 'The Mac service restarted during this reply. Progress is saved; send a follow-up to continue.';
     return error?`This run failed: ${String(error).slice(0,300)}`:'This run failed. Expand Failed above for details.';
   }

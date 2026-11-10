@@ -67,6 +67,11 @@ class ConversationsTest(unittest.TestCase):
             job_id = app.start_provider(provider, prompt, str(self.root), conversation)
         return job_id, process.call_args.args[0]
 
+    def test_subprocess_run_has_no_execution_timer(self):
+        job_id, _ = self.run_turn('long task')
+        app.threading.Timer.assert_not_called()
+        self.assertEqual(app.JOBS[job_id]['state'], 'succeeded')
+
     def test_follow_up_reuses_id_session_and_preserves_both_turns(self):
         job_id, _ = self.run_turn("remember cherry", output=events("remembered"))
         same_id, command = self.run_turn("what word?", job_id, events("cherry"))

@@ -22,6 +22,17 @@ class LiveTest(unittest.TestCase):
             request.assert_called_once_with('turn/interrupt',{'threadId':'thread','turnId':'turn'},timeout=5)
             with self.assertRaises(ValueError):run.steer('too late')
 
+    def test_run_waits_for_completion_without_execution_deadline(self):
+        output=[]
+        run=LiveRun('codex','/tmp',output.append)
+        replies=[{}, {'thread':{'id':'thread'}}, {'turn':{'id':'turn'}}]
+        with patch('codex_live.subprocess.Popen'), patch('codex_live.threading.Thread'), \
+                patch.object(run,'request',side_effect=replies), patch.object(run,'send'), \
+                patch.object(run,'close'), patch.object(run.done,'wait',return_value=True) as wait:
+            run.run('long task')
+        wait.assert_called_once_with()
+        self.assertEqual(output[-1],{'type':'turn.completed'})
+
     def test_project_policy_is_passed_as_config_without_changing_global_settings(self):
         run=LiveRun('codex','/tmp',lambda _:None)
         self.assertEqual(run.launch_command(),['codex','app-server','--stdio'])

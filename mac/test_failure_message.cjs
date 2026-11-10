@@ -3,7 +3,7 @@ const source=fs.readFileSync(__dirname+'/static/ui.js','utf8');
 const c=vm.createContext({});vm.runInContext(source.slice(source.indexOf('  function failureMessage('),source.indexOf('  function stepForTurn(')),c);
 assert.match(c.failureMessage({output:'{"type":"item.updated"}\n\nunsupported operand type(s) for +: \'NoneType\' and \'str\''},[]),/web connector/);
 assert.match(c.failureMessage({error:{message:'401 Unauthorized'}},[]),/authenticate/);
-assert.match(c.failureMessage({output:'Agent timed out after 15 minutes.'},[]),/execution limit/);
+assert.match(c.failureMessage({output:'Agent timed out after 15 minutes.'},[]),/former 15-minute execution limit/);
 assert.match(c.failureMessage({},[{type:'error',message:'429 rate limit'}]),/rate limit/);
 assert.match(c.failureMessage({output:'Service restarted. This message was not automatically retried.'},[]),/service restarted/);
 assert.match(c.failureMessage({error:{message:'connection lost'}},[]),/connection lost/);
