@@ -66,7 +66,7 @@ class QueueTest(unittest.TestCase):
                 self.assertEqual([t['prompt'] for t in saved['turns']],['one','two','three'])
             finally:
                 release.set()
-            self.wait_for(lambda:all(t['state']=='succeeded' and not t.get('can_steer') for t in app.JOBS[job_id]['turns']))
+            self.wait_for(lambda:not app.ACTIVE_RUNS and all(t['state']=='succeeded' and not t.get('can_steer') for t in app.JOBS[job_id]['turns']))
             self.assertIn('session-first',commands[1])
             self.assertIn('session-2',commands[2])
             self.assertIn('model-b',commands[1])
@@ -93,7 +93,7 @@ class QueueTest(unittest.TestCase):
                     on_ready();started.set();release.wait(5)
             def interrupt(self):self.stop_requested.set();release.set()
             def steer(self,*args):pass
-        with patch.object(app,'CODEX_LIVE',True),patch.object(app,'LiveRun',SlowLive),patch.object(app,'model_options',return_value=[]):
+        with patch.object(app,'CODEX_LIVE',True),patch.object(app,'LiveRun',SlowLive),patch.object(app,'verify_idle'),patch.object(app,'model_options',return_value=[]):
             chat=app.start_provider('codex','one',str(self.root))
             self.assertTrue(started.wait(2))
             app.start_provider('codex','cancel queued',str(self.root),chat)
@@ -104,7 +104,7 @@ class QueueTest(unittest.TestCase):
             self.assertEqual(turns[0]['session_id'],'session-stop')
             self.assertEqual(turns[1]['prompt'],'cancel queued')
             app.start_provider('codex','continue',str(self.root),chat)
-            self.wait_for(lambda:app.JOBS[chat]['state']=='succeeded')
+            self.wait_for(lambda:not app.ACTIVE_RUNS and app.JOBS[chat]['state']=='succeeded')
             self.assertEqual(len(calls),2)
             app.stop_provider(chat,ids)
             self.assertEqual(app.JOBS[chat]['state'],'succeeded','Stale Stop cannot affect later turns')

@@ -13,7 +13,7 @@ const {chromium}=require('playwright');
   const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(`http://127.0.0.1:${port}/`);
   await page.getByRole('button',{name:'Open sidebar',exact:true}).click();
-  await page.waitForTimeout(300);
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('#sidebarBackdrop')).opacity==='1',null,{timeout:2000});
   let sidebarState=await page.evaluate(()=>{const panel=getComputedStyle(document.querySelector('#sidebar')),backdrop=getComputedStyle(document.querySelector('#sidebarBackdrop'));return {panel:panel.transform,panelVisibility:panel.visibility,opacity:Number(backdrop.opacity),backdropVisibility:backdrop.visibility};});
   assert.equal(sidebarState.panelVisibility,'visible');assert.equal(sidebarState.backdropVisibility,'visible');assert.equal(sidebarState.opacity,1);
   sidebarState=await page.evaluate(()=>{document.querySelector('#sidebarBackdrop').click();const panel=getComputedStyle(document.querySelector('#sidebar')),backdrop=getComputedStyle(document.querySelector('#sidebarBackdrop'));return {panel:panel.transform,panelVisibility:panel.visibility,opacity:Number(backdrop.opacity),backdropVisibility:backdrop.visibility};});

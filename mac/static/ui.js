@@ -387,6 +387,7 @@
     return error?`This run failed: ${String(error).slice(0,300)}`:'This run failed. Expand Failed above for details.';
   }
   function stepForTurn(turn) {
+    if (turn.state==='mac_busy') return 'Running on Mac';
     if (turn.stop_requested && turn.state === 'running') return 'Stopping…';
     if (turn.state === 'stopped') return 'Stopped';
     if (turn.state === "queued") return "Waiting to start";
@@ -435,7 +436,7 @@
     if (!messages || !job) return;
     const turns = job.turns?.length ? job.turns : [job];
     const guidancePending=pendingGuidance.get(job.id);
-    const signature = JSON.stringify([job.id, job.title, job.state, turns, guidancePending]);
+    const signature = JSON.stringify([job.id, job.title, job.state, job.mac_notice, turns, guidancePending]);
     if (signature === lastMessageSignature) return;
     const sameJob = messages.dataset.job === job.id;
     const nearBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
@@ -445,6 +446,7 @@
     lastMessageSignature = signature;
     const parts = [];
     for (const [turnIndex, turn] of turns.entries()) {
+    if(job.mac_notice&&!job.turns?.length)break;
     parts.push(userBubble({...turn,id:turn.id||String(turnIndex)}));
     if (turn.local_pending) {
       parts.push(pendingBubble(turn));
@@ -493,7 +495,7 @@
     }
     const step = stepForTurn({...turn, state});
     const preferenceKey=`${job.id}:${key}:${active?'live':'done'}`;
-    const shouldOpen=activityPreferences.has(preferenceKey)?activityPreferences.get(preferenceKey):active||['failed','stopped'].includes(state);
+    const shouldOpen=activityPreferences.has(preferenceKey)?activityPreferences.get(preferenceKey):active||['failed','stopped','mac_busy'].includes(state);
     parts.push(`<details class="activity" data-key="${key}" data-preference="${escapeHtml(preferenceKey)}" ${shouldOpen?'open':''} data-state="${escapeHtml(state)}" data-step="${escapeHtml(step)}" data-started="${escapeHtml(turn.started_at || '')}" data-finished="${escapeHtml(turn.finished_at || '')}" data-last-output="${escapeHtml(turn.last_output_at || '')}"><summary><i class="activity-mark"></i><span class="activity-label">${escapeHtml(step)}</span>${tools.length ? `<span class="activity-count">· ${tools.length} tool${tools.length === 1 ? '' : 's'}</span>` : ''}<span class="activity-clock"></span></summary><div class="activity-body"><p class="activity-info">${active ? "Waiting for updates…" : activity.length ? "Progress and tool details" : "Answered directly · no tools used."}</p>${activity.join('')}</div></details>`);
     const reply = lastReply?.text || (!items.length && turn.provider === "claude" && state !== "failed" ? turn.output : "");
     if (reply) parts.push(`<div class="final-answer markdown">${markdown(reply)}</div>`);
@@ -504,6 +506,7 @@
     }
     parts.push('</article>');
     }
+    if(job.mac_notice)parts.push('<div class="mac-notice" data-message-key="mac-notice" role="status">'+escapeHtml(job.mac_notice)+(job.mac_folder?'<button type="button" data-open-mac>Open project</button>':'')+'</div>');
     const template=document.createElement('template');template.innerHTML=parts.join('');
     const previousNodes=new Map([...messages.children].map(node=>[node.dataset.messageKey,node]));
     const nodes=[...template.content.children].map(node=>{
@@ -516,6 +519,12 @@
     const retained=new Set(nodes);
     for(const child of [...messages.children])if(!retained.has(child))child.remove();
     nodes.forEach((node,index)=>{if(messages.children[index]!==node)messages.insertBefore(node,messages.children[index]||null);});
+    const openMac=messages.querySelector('[data-open-mac]');
+    if(openMac)openMac.onclick=async()=>{
+      openMac.disabled=true;
+      try{await window.macChats.register(job.mac_folder);refreshMobile();}
+      catch(reason){mutationError(reason.message);openMac.disabled=false;}
+    };
     restoreMessageSelection(messages,savedSelection);
     window.workspaceFeatures?.hydrateImages(messages);
     messages.querySelectorAll("details:not(.activity)").forEach((node) => {
@@ -587,6 +596,8 @@
     const uploading = Boolean(window.workspaceFeatures?.hasPendingImages());
     const hasDraft=Boolean(promptInput.value.trim()||window.workspaceFeatures?.attachmentRecords()?.length||uploading);
     const state=composerState(active,hasDraft,uploading,isSubmitting(),stopRequests.has(selectedJobId));
+    document.querySelector('#claude').disabled=Boolean(active?.mac_thread);
+    if(active?.mac_notice){state.sendDisabled=true;state.label='View only';}
     if(active?.cachedSummary){state.sendDisabled=true;state.steerDisabled=true;state.steerTitle='Loading this conversation before sending guidance.';}
     send.disabled=state.sendDisabled;send.dataset.action=state.action;
     send.classList.toggle('is-stop',state.action==='stop');
@@ -846,7 +857,7 @@
   }
   updateHealth();
   setInterval(updateHealth, 3000);
-  const labels = { queued: "Queued", running: "Running", succeeded: "Completed", failed: "Failed", stopped:"Stopped" };
+  const labels = { queued: "Queued", running: "Running", succeeded: "Completed", failed: "Failed", stopped:"Stopped", mac_busy:"On Mac", mac_unavailable:"Offline" };
   const folderIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>';
   function syncWorkspacePicker() {
     const select = document.querySelector("#workspace");
@@ -978,6 +989,7 @@
     syncWorkspacePicker();
   }
   function openJob(job) {
+    job.unread=false;
     switchComposerDraft(job.id);
     selectedJobId = job.id;
     conversationMutationEpoch++;
@@ -1091,6 +1103,12 @@
     const showMenu = () => {
       dialog.classList.remove('rename-dialog');dialog.querySelector('h2').textContent='Chat options';dialog.setAttribute('aria-label','Chat options');
       content.innerHTML = `<p class="project-hint" style="margin-bottom:14px;overflow-wrap:anywhere">${escapeHtml(job.title || "Chat")}</p><div class="action-list"><button type="button" data-pin>${chatPinIcon}<span>${job.pinned_at?'Unpin chat':'Pin chat'}</span></button><button type="button" data-rename><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg><span>Rename chat</span></button><button type="button" class="danger" data-delete ${["queued", "running"].includes(job.state) ? "disabled" : ""}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg><span>Delete chat</span></button></div>${["queued", "running"].includes(job.state) ? '<p class="project-hint">Wait for this run to finish before deleting it.</p>' : ''}`;
+      const hide=document.createElement('button');
+      hide.type='button';hide.dataset.hide='';
+      hide.disabled=['running','queued'].includes(job.state);
+      hide.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M3 3l18 18M9 5a11 11 0 0 1 13 7l-3 4m-3 2a11 11 0 0 1-14-6l3-4m4 2a3 3 0 0 0 5 5"/></svg><span>Hide from web</span>';
+      content.querySelector('[data-delete]').before(hide);
+      hide.onclick=()=>{dialog.close();void window.macChats.hide(job,refreshMobile,mutationError);};
       content.querySelector('[data-pin]').onclick=()=>{void toggleChatPin(job,dialog);};
       content.querySelector("[data-rename]").onclick = () => showForm("rename");
       content.querySelector("[data-delete]").onclick = () => showForm("delete");
@@ -1121,7 +1139,7 @@
   function renderTaskList(jobs) {
     jobs=visibleJobs(jobs);
     const search = document.querySelector("#taskSearch")?.value.trim().toLowerCase() || "";
-    const signature = JSON.stringify([taskView, search, selectedJobId, activeSidebarMenu, [...rememberedProjects], [...hiddenProjects], projectSettings, jobs.map((job) => [job.id, job.title, job.workspace, job.updated_at || job.created_at, job.provider, job.state, currentStep(job), job.pinned_at])]);
+    const signature = JSON.stringify([taskView, search, selectedJobId, activeSidebarMenu, [...rememberedProjects], [...hiddenProjects], projectSettings, jobs.map((job) => [job.id, job.title, job.workspace, job.updated_at || job.created_at, job.provider, job.state, currentStep(job), job.pinned_at, job.unread])]);
     if (signature === lastJobsSignature) return;
     lastJobsSignature = signature;
     document.querySelectorAll("[data-view]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.view === taskView)));
@@ -1132,17 +1150,18 @@
       const step = ["running", "queued"].includes(job.state) ? `<span>${escapeHtml(currentStep(job))}</span>` : "";
       const providerName = job.provider === "claude" ? "Claude" : job.provider === "codex" ? "Codex" : job.provider || "Agent";
       const badge = `<span class="provider-tag ${job.provider === "claude" ? "claude" : job.provider === "codex" ? "codex" : ""}">${providerIcons[job.provider] || ""}${escapeHtml(providerName)}</span>`;
-      return `<div class="task-row ${job.id === selectedJobId ? "selected" : ""}"><button class="task" data-id="${escapeHtml(job.id)}"><i class="task-dot ${escapeHtml(job.state)}"></i><span><b class="chat-row-title"><span>${escapeHtml(job.title || `${job.provider || job.command} task`)}</span>${job.pinned_at?`<span class="chat-pin" aria-label="Pinned" title="Pinned in Recent">${chatPinIcon}</span>`:''}</b>${showProject ? `<span class="task-project" title="${escapeHtml(job.workspace || "")}">${escapeHtml(projectName(job.workspace))}</span>` : ""}<span class="task-detail">${badge}<span class="state-tag ${escapeHtml(job.state)}">${escapeHtml(labels[job.state] || job.state)}</span>${step}</span></span></button><button type="button" class="task-menu-button" data-actions="${escapeHtml(job.id)}" aria-label="Chat options: ${escapeHtml(job.title || 'Chat')}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></div>`;
+      return `<div class="task-row ${job.id === selectedJobId ? "selected" : ""}"><button class="task" data-id="${escapeHtml(job.id)}"><i class="task-dot ${escapeHtml(job.state)}"></i><span><b class="chat-row-title">${job.unread?'<i class="chat-unread" aria-label="Unread"></i>':''}<span>${escapeHtml(job.title || `${job.provider || job.command} task`)}</span>${job.pinned_at?`<span class="chat-pin" aria-label="Pinned" title="Pinned in Recent">${chatPinIcon}</span>`:''}</b>${showProject ? `<span class="task-project" title="${escapeHtml(job.workspace || "")}">${escapeHtml(projectName(job.workspace))}</span>` : ""}<span class="task-detail">${badge}<span class="state-tag ${escapeHtml(job.state)}">${escapeHtml(labels[job.state] || job.state)}</span>${step}</span></span></button><button type="button" class="task-menu-button" data-actions="${escapeHtml(job.id)}" aria-label="Chat options: ${escapeHtml(job.title || 'Chat')}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></div>`;
     };
     if (taskView === "recent") {
       let previousDay = "";
-      const matching=sorted.filter(matches);
+      const running=job=>['running','queued','mac_busy'].includes(job.state);
+      const matching=sorted.filter(matches).sort((a,b)=>Number(running(b))-Number(running(a)));
       const pinned=matching.filter(job=>job.pinned_at).sort((a,b)=>String(a.pinned_at).localeCompare(String(b.pinned_at))||a.id.localeCompare(b.id));
       const pinnedHTML=pinned.length?`<div class="task-date pinned-heading">${chatPinIcon}<span>Pinned</span></div>${pinned.map(job=>taskHTML(job,true)).join('')}`:'';
       tasks.innerHTML = pinnedHTML + matching.filter(job=>!job.pinned_at).map((job) => {
         const date = new Date(job.updated_at || job.created_at);
         const today = new Date(); const yesterday = new Date(); yesterday.setDate(today.getDate() - 1);
-        const day = Number.isNaN(date.getTime()) ? "Earlier" : date.toDateString() === today.toDateString() ? "Today" : date.toDateString() === yesterday.toDateString() ? "Yesterday" : date.toLocaleDateString("en-US");
+        const day = running(job) ? "In progress" : Number.isNaN(date.getTime()) ? "Earlier" : date.toDateString() === today.toDateString() ? "Today" : date.toDateString() === yesterday.toDateString() ? "Yesterday" : date.toLocaleDateString("en-US");
         const heading = day !== previousDay ? `<div class="task-date">${escapeHtml(day)}</div>` : "";
         previousDay = day;
         return heading + taskHTML(job, true);
@@ -1156,9 +1175,11 @@
         const pathMatches = `${path} ${projectName(path)}`.toLowerCase().includes(search);
         const shown = pathMatches ? items : items.filter(matches);
         if (search && !pathMatches && !shown.length) return "";
-        const running = items.filter((job) => ["running", "queued"].includes(job.state)).length;
+        const running = items.filter((job) => ["running", "queued", "mac_busy"].includes(job.state)).length;
         const pinned=projectSettings[path]?.pinned;
-        return `<details class="project-group" data-path="${escapeHtml(path)}" ${expandedProjects.has(path) || search ? "open" : ""}><summary title="${escapeHtml(path)}">${folderIcon}<span class="project-heading"><b>${escapeHtml(projectName(path))}${pinned?'<span class="project-pin" aria-label="Pinned"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m16 3 5 5-4 1-4 5v4l-3-3-6 6 6-6-3-3h4l5-4z"/></svg></span>':''}</b><small>${path==='general'?'Questions without a project':escapeHtml(shortPath(path))}</small></span><span class="project-count">${running ? `${running} Running · ` : ""}${items.length}</span><button type="button" class="project-menu-button" data-project-menu="${escapeHtml(path)}" aria-haspopup="dialog" aria-label="Project options: ${escapeHtml(projectName(path))}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></summary><div class="project-threads">${shown.map((job) => taskHTML(job, false)).join("") || '<p class="empty-tasks">No chats yet</p>'}</div></details>`;
+        const mode=projectSettings[path]?.sync;
+        const count=mode==='private'?'Mac only':(mode==='auto'?'Auto · ':'')+(running?running+' Running · ':'')+items.length;
+        return `<details class="project-group" data-path="${escapeHtml(path)}" ${expandedProjects.has(path) || search ? "open" : ""}><summary title="${escapeHtml(path)}">${folderIcon}<span class="project-heading"><b>${escapeHtml(projectName(path))}${pinned?'<span class="project-pin" aria-label="Pinned"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m16 3 5 5-4 1-4 5v4l-3-3-6 6 6-6-3-3h4l5-4z"/></svg></span>':''}</b><small>${path==='general'?'Questions without a project':escapeHtml(shortPath(path))}</small></span><span class="project-count">${count}</span><button type="button" class="project-menu-button" data-project-menu="${escapeHtml(path)}" aria-haspopup="dialog" aria-label="Project options: ${escapeHtml(projectName(path))}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></summary><div class="project-threads">${shown.map((job) => taskHTML(job, false)).join("") || '<p class="empty-tasks">No chats yet</p>'}</div></details>`;
       }).join("") || '<p class="empty-tasks">Choose a folder to start your first project.</p>';
       tasks.querySelectorAll(".project-group").forEach((group) => {
         group.addEventListener("toggle", () => {
@@ -1200,6 +1221,14 @@
     const pinned=Boolean(projectSettings[path]?.pinned),running=latestJobs.some(job=>job.workspace===path&&['queued','running'].includes(job.state));
     const icon=paths=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
     dialog.innerHTML=`<p class="project-options-title">${escapeHtml(projectName(path))}</p><button type="button" data-new>${icon('<path d="M12 5v14M5 12h14"/>')}<span>New chat</span></button>${path==='general'?'':`<button type="button" data-rename>${icon('<path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/>')}<span>Rename</span></button><button type="button" data-pin>${icon('<path d="m16 3 5 5-4 1-4 5v4l-3-3-6 6 6-6-3-3h4l5-4z"/>')}<span>${pinned?'Unpin':'Pin to top'}</span></button><div class="project-menu-divider" role="separator"></div><button type="button" class="danger" data-remove ${running?'disabled title="Wait for running chats to finish"':''}>${icon('<path d="M5 12h14"/>')}<span>Remove project</span></button>`}<p class="dialog-error" hidden></p>`;
+    if(path!=='general'){
+      const sync=document.createElement('button'),mode=projectSettings[path]?.sync||'manual';
+      sync.type='button';sync.dataset.sync='';
+      sync.innerHTML=window.macChats.syncIcon+'<span>Project sync · '+window.macChats.modes[mode][0]+'</span>';
+      sync.onclick=()=>{dialog.close();window.macChats.settings(path,projectName(path),mode,refreshMobile);};
+      dialog.querySelector('[data-pin]').after(sync);
+      if(mode==='private')dialog.querySelector('[data-new]').disabled=true;
+    }
     const rect=anchor.getBoundingClientRect(),pointerOpened=document.documentElement.dataset.sidebarInput!=='keyboard';
     // A tap opens the menu without suggesting that its first action is selected.
     // Tab can still move from the title to the first enabled action.
@@ -1298,6 +1327,50 @@
     };
     check.onclick=preview;close.onclick=()=>{if(!busy)dialog.close();};dialog.oncancel=event=>{if(busy)event.preventDefault();};dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();preview();
   }
+  function refreshMobile(){
+    conversationMutationEpoch++;
+    workspaceRefreshedAt=0;
+    localStorage.removeItem('workspace_snapshot');
+    document.querySelector('.chat-complete')?.remove();
+    cancelPoll();void poll(true);
+  }
+  document.querySelector('#browseMac').onclick=()=>{
+    const search=document.querySelector('#taskSearch');
+    window.macChats.browse({escape:escapeHtml,project:projectName,query:search.value,markdown,changed:refreshMobile,
+      select(job){
+        search.value='';taskView='recent';localStorage.setItem('task_view',taskView);
+        latestJobs=[job,...latestJobs.filter(j=>j.id!==job.id)];
+        openJob(job);
+      }});
+  };
+  // Read markers are per browser and contain only IDs, dates and task states.
+  function markUpdates(jobs){
+    const key='chat_reads_'+cacheScope();
+    const previous=JSON.parse(localStorage.getItem(key)||'{}')||{};
+    const next={};
+    const finished=[];
+    const busy=state=>['running','queued','mac_busy'].includes(state);
+    for(const job of jobs){
+      const old=previous[job.id],at=job.updated_at||job.created_at;
+      const done=old&&busy(old.state)&&!busy(job.state)&&!job.mac_notice;
+      job.unread=Boolean(job.id!==selectedJobId&&!busy(job.state)&&old&&(old.unread||done||at>old.at));
+      next[job.id]={at,state:job.state,unread:job.unread};
+      if(done&&job.unread)finished.push(job);
+    }
+    const encoded=JSON.stringify(next);
+    if(encoded!==JSON.stringify(previous))localStorage.setItem(key,encoded);
+    if(!finished.length)return;
+    document.querySelector('.chat-complete')?.remove();
+    const notice=document.createElement('button');
+    notice.type='button';notice.className='chat-complete';
+    notice.textContent=finished.length===1?(labels[finished[0].state]||'Updated')+' · '+finished[0].title:finished.length+' chats updated';
+    notice.onclick=()=>{
+      const job=latestJobs.find(item=>item.id===finished[0].id);
+      notice.remove();if(job)openJob(job);
+    };
+    document.body.append(notice);
+    setTimeout(()=>notice.remove(),5500);
+  }
   async function decorate(signal) {
     if(folderRenamePending)return;
     const requestEpoch=conversationMutationEpoch;
@@ -1316,9 +1389,13 @@
     activitySyncPending = false;
     if (payload.server_time) serverClockOffset = Date.parse(payload.server_time) - Date.now();
     const jobs = visibleJobs(mergePending(payload.jobs || []));
+    try{markUpdates(jobs);}catch(_){/* Browsing also works without storage. */}
     latestJobs = jobs;
     renderTaskList(jobs);
     const immediate=jobs.find(job=>job.id===selectedJobId);
+    if(selectedJobId&&!immediate&&!isSubmitting()&&!pendingSubmissions.has(selectedJobId)){
+      newConversation('general',false,true);
+    }
     if(immediate&&!immediate.cachedSummary)window.renderMessages(immediate);
     else if(!selectedJobId){document.querySelector('#messages').innerHTML='<div class="welcome"><h3>What would you like to do?</h3><p>Ask a question here, or open a project from the sidebar.</p></div>';}
     document.querySelector('#historySync')?.remove();
@@ -1391,7 +1468,8 @@
   function saveWorkspaceSnapshot(jobs,workspaces) {
     const signature=JSON.stringify([selectedJobId,workspaces,jobs.map(job=>[job.id,job.title,job.updated_at,job.state,job.turns?.length])]);
     if(signature===snapshotSignature)return;snapshotSignature=signature;
-    const compact=jobs.map(job=>{const {turns,output,...meta}=job;return {...meta,cachedSummary:Boolean(job.cachedSummary)||job.id!==selectedJobId,turns:job.id===selectedJobId?(turns||[]).slice(-4):[]};});
+    const compact=jobs.map(job=>{const {turns,output,prompt,...meta}=job;
+      if(job.mac_thread)return {...meta,cachedSummary:true,turns:[]};return {...meta,cachedSummary:Boolean(job.cachedSummary)||job.id!==selectedJobId,turns:job.id===selectedJobId?(turns||[]).slice(-4):[]};});
     try{const value=JSON.stringify({scope:cacheScope(),selectedJobId,jobs:compact,workspaces,savedAt:Date.now()});if(value.length<2000000)localStorage.setItem('workspace_snapshot',value);}catch(_){/* Storage may be full or disabled. Live history still works. */}
   }
   function restoreWorkspaceSnapshot() {
@@ -1421,7 +1499,7 @@
   }
   const poll = async (force=false) => {
     if (polling || document.hidden) return;
-    const active=latestJobs.some(job=>['running','queued'].includes(job.state));
+    const active=latestJobs.some(job=>['running','queued','mac_busy'].includes(job.state));
     if(!force&&Date.now()-lastPollStarted<(active?1200:5000))return;
     lastPollStarted=Date.now();
     const request = {controller:new AbortController(), started:Date.now()};

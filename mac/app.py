@@ -5,6 +5,8 @@ import os
 import subprocess
 import threading
 import uuid
+import time
+import mac_history as mac
 import shutil
 import sqlite3
 import copy
@@ -39,6 +41,7 @@ JOB_LOCK = threading.RLock()
 JOB_CONDITION = threading.Condition(JOB_LOCK)
 ACTIVE_RUNS = {}
 CODEX_LIVE = True
+LIBRARY = mac.Library(CODEX_BIN)
 DB_PATH = Path(os.environ.get("CONTROL_DB", str(Path.home() / "agent-control-plane-runtime" / "jobs.sqlite3")))
 
 
@@ -50,11 +53,12 @@ def delete_chat(job_id: str) -> None:
     """Remove a finished web chat only; leave project files and CLI history intact."""
     with JOB_LOCK:
         job = JOBS.get(job_id)
-        if job is None:
+        if job is None or private(job.get('workspace'), workspace_settings()):
             raise KeyError(job_id)
         if job.get("state") in {"running", "queued"}:
             raise ConversationBusy("This chat is still running. Wait for it to finish before deleting it.")
         with sqlite3.connect(DB_PATH) as db:
+            suppress_reimport(db, job)
             db.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
         del JOBS[job_id]
 
@@ -67,6 +71,8 @@ def db_init() -> None:
         db.execute("CREATE TABLE IF NOT EXISTS hidden_workspaces (path TEXT PRIMARY KEY)")
         db.execute("CREATE TABLE IF NOT EXISTS workspace_settings (path TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', pinned_at TEXT NOT NULL DEFAULT '')")
         db.execute("CREATE TABLE IF NOT EXISTS attachments (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS mac_sync (path TEXT PRIMARY KEY, mode TEXT NOT NULL, since REAL NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS mac_removed (thread TEXT PRIMARY KEY)")
         for job_id, payload in db.execute("SELECT id, payload FROM jobs"):
             job = json.loads(payload)
             ensure_turns(job)
@@ -101,7 +107,11 @@ def workspaces() -> list[dict]:
 
 def workspace_settings():
     with sqlite3.connect(DB_PATH) as db:
-        return {path: {'name':name, 'pinned':bool(pinned_at), 'pinned_at':pinned_at} for path,name,pinned_at in db.execute('SELECT path,name,pinned_at FROM workspace_settings')}
+        settings = {path: {'name':name, 'pinned':bool(pinned_at), 'pinned_at':pinned_at} for path,name,pinned_at in db.execute('SELECT path,name,pinned_at FROM workspace_settings')}
+        for path, mode, since in db.execute('SELECT path,mode,since FROM mac_sync'):
+            settings.setdefault(path, {}).update(sync=mode, since=since)
+        return settings
+
 
 
 def update_workspace(body):
@@ -111,7 +121,9 @@ def update_workspace(body):
     known={str(p) for p in registered_workspaces()} | {j.get('workspace') for j in JOBS.values()}
     if path not in known:
         raise ValueError('Open this project first.')
-    if not {'name','pinned'} & body.keys():
+    if 'sync' in body and body['sync'] not in ('manual','auto','private'):
+        raise ValueError('Choose a valid sync mode.')
+    if not {'name','pinned','sync'} & body.keys():
         raise ValueError('Choose a project setting to update.')
     if 'name' in body and (not isinstance(body['name'],str) or not body['name'].strip() or len(body['name'].strip())>80 or any(ord(c)<32 for c in body['name'])):
         raise ValueError('Use a project name of 1–80 characters on one line.')
@@ -122,7 +134,12 @@ def update_workspace(body):
         name=body['name'].strip() if 'name' in body else row[0]
         pinned_at=(row[1] or timestamp()) if body.get('pinned') is True else '' if body.get('pinned') is False else row[1]
         db.execute('INSERT OR REPLACE INTO workspace_settings VALUES (?,?,?)',(path,name,pinned_at))
-    return {'name':name,'pinned':bool(pinned_at),'pinned_at':pinned_at}
+        if 'sync' in body:
+            if body['sync'] == 'private' and any(j.get('workspace') == path and active(j) for j in JOBS.values()):
+                raise ValueError('Wait until the web chats in this project finish.')
+            db.execute('INSERT INTO mac_sync VALUES (?,?,?) ON CONFLICT(path) DO UPDATE SET mode=excluded.mode,since=excluded.since WHERE mode!=excluded.mode',
+                       (path,body['sync'],time.time()))
+    return workspace_settings()[path]
 
 
 def hidden_workspaces():
@@ -183,7 +200,7 @@ def rename_workspace_folder(body):
             raise ValueError('A folder or file with that name already exists.')
         updates = {key: {**job, 'workspace': remap(job['workspace'])} for key,job in JOBS.items() if inside(job.get('workspace',''))}
         db.execute('BEGIN IMMEDIATE')
-        for table in ('workspaces', 'hidden_workspaces', 'workspace_settings'):
+        for table in ('workspaces', 'hidden_workspaces', 'workspace_settings', 'mac_sync'):
             for (path,) in db.execute(f'SELECT path FROM {table}').fetchall():
                 if inside(path):
                     db.execute(f'UPDATE {table} SET path=? WHERE path=?', (remap(path), path))
@@ -213,6 +230,9 @@ def remove_workspace(value, delete_chats=False):
             raise ValueError("Wait for this project's running chats to finish before removing it.")
         db.execute("INSERT OR IGNORE INTO hidden_workspaces VALUES (?)", (path,))
         removed = [job_id for job_id, job in JOBS.items() if delete_chats and job.get('workspace') == path]
+        db.execute('DELETE FROM mac_sync WHERE path=?', (path,))
+        for job_id in removed:
+            suppress_reimport(db, JOBS[job_id])
         db.executemany('DELETE FROM jobs WHERE id = ?', [(job_id,) for job_id in removed])
         db.commit()
         for job_id in removed:
@@ -370,8 +390,176 @@ def sync_job(job):
 
 def job_summary(job):
     """Keep the chat list small; only the open conversation needs its transcript."""
-    keys = ('id', 'title', 'workspace', 'provider', 'state', 'created_at', 'updated_at', 'pinned_at', 'model', 'effort')
+    keys = ('id', 'title', 'workspace', 'provider', 'state', 'created_at', 'updated_at', 'pinned_at', 'model', 'effort', 'mac_thread', 'mac_notice')
     return {**{key:job.get(key) for key in keys if key in job}, 'cachedSummary': True}
+
+
+def active(job):
+    return job.get('state') in ('running', 'queued')
+
+
+def private(path, settings):
+    return settings.get(path, {}).get('sync') == 'private'
+
+
+def suppress_reimport(db, job):
+    db.executemany('INSERT OR IGNORE INTO mac_removed VALUES (?)', [(key,) for key in mac.linked_ids(job)])
+
+
+def verify_idle(key, fresh=False, resumed=None):
+    try:
+        thread = LIBRARY.catalog(fresh).get(key)
+    except (OSError, ValueError):
+        raise ConversationBusy('Unable to confirm Mac activity. Please retry.') from None
+    if not thread:
+        raise ConversationBusy('This thread is no longer available on Mac. No message was sent.')
+    if mac.status(thread) != 'idle' or (resumed and (
+            resumed.get('status', {}).get('type') == 'active' or
+            any(t.get('status') == 'inProgress' for t in resumed.get('turns', [])))):
+        raise ConversationBusy('Mac may still be working. Wait for it to finish before sending.')
+
+
+def links():
+    return {key:job for job in JOBS.values() for key in mac.linked_ids(job)}
+
+
+def new_link(thread):
+    return dict(mac.summary(thread), id=uuid.uuid4().hex[:12], mac_thread=thread['id'],
+                state='succeeded', turns=[])
+
+
+def browse_mac():
+    catalog = LIBRARY.catalog(fresh=True)
+    with JOB_LOCK:
+        settings = workspace_settings()
+        index = links()
+        rows = []
+        seen = set()
+        for key, thread in catalog.items():
+            job = index.get(key)
+            info = mac.summary(thread)
+            if private(info['workspace'], settings):
+                continue
+            if job:
+                if private(job.get('workspace'), settings) or job['id'] in seen:
+                    continue
+                seen.add(job['id'])
+                info = job_summary(job)
+                info['updated_at'] = max(info.get('updated_at',''), mac.iso(thread['updatedAt']))
+            elif thread.get('originator') == 'agent_workspace' or thread['source'] == 'exec':
+                # Deleted web records and background exec tasks must not reappear.
+                continue
+            rows.append(dict(info, key='web:'+job['id'] if job else key,
+                             membership=('hidden' if job.get('hidden') else 'added') if job else 'available',
+                             busy=bool(job and active(job)) or mac.status(thread)=='busy'))
+        for job in JOBS.values():
+            if job.get('hidden') and job['id'] not in seen and not private(job.get('workspace'), settings):
+                rows.append(dict(job_summary(job), key='web:'+job['id'], membership='hidden'))
+        return sorted(rows, key=lambda row:row.get('updated_at') or row.get('created_at',''), reverse=True)
+
+
+def mac_action(body):
+    if not isinstance(body, dict) or not isinstance(body.get('key'),str):
+        raise ValueError('Choose a chat.')
+    action, key = body.get('action'), body['key']
+    if action not in ('hide', 'add', 'preview'):
+        raise ValueError('Invalid chat action.')
+    web = key.startswith('web:')
+    thread = None if web else LIBRARY.catalog().get(key)
+    if not web and (not thread or thread.get('originator') == 'agent_workspace' or thread['source']=='exec'):
+        raise ValueError('Mac chat unavailable. Refresh the list.')
+    with JOB_LOCK:
+        settings = workspace_settings()
+        job = JOBS.get(key[4:]) if web else links().get(key)
+        if not job and not thread:
+            raise ValueError('Chat unavailable.')
+        if thread and private(mac.summary(thread)['workspace'], settings):
+            raise ValueError('Mac only project.')
+        if not job:
+            job = new_link(thread)
+        if private(job.get('workspace'), settings):
+            raise ValueError('Mac only project.')
+        if action == 'hide':
+            if not web or active(job):
+                raise ValueError('Wait for the web task to finish before hiding it.')
+            job['hidden'] = True
+            job['pinned_at'] = ''
+            persist(job['id'])
+            return {'ok':True}
+        if action == 'add':
+            if job['id'] in JOBS and not job.get('hidden'):
+                return {'job':job_summary(job)}
+            job.pop('hidden', None)
+            JOBS[job['id']] = job
+            persist(job['id'])
+            return {'job':job_summary(job)}
+    return {'job':display_job(job)}
+
+
+def auto_add(catalog, settings):
+    auto = {p:s['since'] for p,s in settings.items() if s.get('sync') == 'auto'}
+    if not auto:
+        return
+    with sqlite3.connect(DB_PATH) as db:
+        skip = set(links()) | {r[0] for r in db.execute('SELECT thread FROM mac_removed')}
+    for key, thread in catalog.items():
+        if key in skip or thread['source']=='exec' or thread.get('originator')=='agent_workspace':
+            continue
+        if thread['createdAt'] < auto.get(str(Path(thread['cwd']).resolve()), float('inf')):
+            continue
+        job = new_link(thread)
+        JOBS[job['id']] = job
+        persist(job['id'])
+
+
+def display_job(job, catalog=None, detail=True):
+    with JOB_LOCK:
+        key = mac.current_id(job)
+        result = copy.deepcopy(job) if detail else job_summary(job)
+    if not key or not CODEX_LIVE:
+        return result
+    try:
+        thread = (LIBRARY.catalog() if catalog is None else catalog).get(key)
+        if not thread:
+            raise ValueError('Mac chat unavailable.')
+        result['updated_at'] = max(result.get('updated_at',''), mac.iso(thread['updatedAt']))
+        state = mac.status(thread)
+        if detail:
+            turns = mac.merge(result, LIBRARY.read(thread))
+            result['turns'] = turns
+            sync_job(result)
+        if not active(result):
+            if state != 'idle':
+                result.update(state='mac_busy', mac_notice='Running on Mac · View only' if state=='busy' else 'Checking Mac activity · View only')
+                if detail and turns[-1].get('id','').startswith('mac-'):
+                    turns[-1] = {**turns[-1], 'state':'mac_busy'}
+            elif detail and result.get('mac_thread'):
+                try:
+                    resolve_workspace(result['workspace'])
+                except ValueError:
+                    result['mac_notice'] = 'Open this project folder to enable replies.'
+                    result['mac_folder'] = result['workspace']
+    except (ValueError, OSError):
+        if not active(result):
+            result['mac_notice'] = 'Mac history unavailable · Refresh or check Codex on your Mac.'
+            if not result.get('turns') and detail:
+                result['state'] = 'mac_unavailable'
+    return result
+
+
+def mobile_jobs(selected):
+    with JOB_LOCK:
+        need_history = CODEX_LIVE and (any(mac.current_id(j) for j in JOBS.values()) or
+                                      any(s.get('sync')=='auto' for s in workspace_settings().values()))
+    try:
+        catalog = LIBRARY.catalog() if need_history else {}
+    except (OSError, ValueError):
+        catalog = {}
+    with JOB_LOCK:
+        settings = workspace_settings()
+        auto_add(catalog, settings)
+        jobs = [j for j in JOBS.values() if not j.get('hidden') and not private(j.get('workspace'), settings)]
+    return [display_job(j, catalog, selected is None or j['id'] == selected) for j in jobs]
 
 
 def steer_provider(conversation_id, expected_turn_id, prompt, attachment_ids):
@@ -453,13 +641,26 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
     images = [get_attachment(DB_PATH, image_id) for image_id in dict.fromkeys(attachment_ids)]
     options = (model, effort, [path for record, path in images if record.get('kind') != 'file'])
     execution_prompt = attachment_context(prompt, images)
+    if CODEX_LIVE and conversation_id:
+        with JOB_LOCK:
+            existing = JOBS.get(conversation_id, {})
+            key = mac.current_id(existing)
+            check = key and not active(existing)
+        if check:
+            verify_idle(key, fresh=True)
     with JOB_LOCK:
+        if not general and private(str(workdir), workspace_settings()):
+            raise ValueError('This project is Mac only. Change Project sync first.')
         if not general and not workdir.is_dir():
             raise ValueError('The project folder moved. Refresh the project and retry.')
         if conversation_id:
             if conversation_id not in JOBS:
                 raise ValueError("Conversation not found. Select a conversation or start a new chat.")
             job = JOBS[conversation_id]
+            if job.get('hidden'):
+                raise ValueError('Restore this chat before sending.')
+            if job.get('mac_thread') and provider != 'codex':
+                raise ValueError('Use Codex to continue a linked Mac chat.')
             if sum(t.get('state') == 'queued' for t in ensure_turns(job)) >= 20:
                 raise ConversationBusy('There are already 20 queued messages. Wait for some to finish.')
             if job.get("workspace") and job['workspace'] != ('general' if general else str(workdir)):
@@ -506,6 +707,10 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
                     return
                 history = copy.deepcopy([t for t in job['turns'][:index] if t['state'] != 'stopped' or t.get('started_at')])
                 update(state="running", started_at=timestamp())
+            session = mac.current_id({'turns':history, 'mac_thread':job.get('mac_thread')})
+            if provider == 'codex' and session and CODEX_LIVE:
+                verify_idle(session)
+                history = [{'provider':'codex', 'session_id':session}]
             command, input_text = execution_request(provider, workdir, history, execution_prompt, *options)
             if general:
                 input_text = 'This is General chat, not a project task. Answer conversationally. You may read user-attached files to answer the request. Do not inspect other local files or modify files unless explicitly requested.\n\n' + input_text
@@ -514,6 +719,8 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
                     with JOB_LOCK:
                         if event.get('type') == 'thread.started':
                             turn['session_id'] = event['thread_id']
+                            if not session:
+                                LIBRARY.expires = 0
                         output = turn['output']
                         # Replace successive snapshots of one streamed item instead of
                         # retaining a growing duplicate of its text for every token.
@@ -537,9 +744,11 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
                     ACTIVE_RUNS[turn['id']] = live
                     if turn.get('stop_requested'):
                         live.stop_requested.set()
+                if session:
+                    live.verify_resume = lambda thread: verify_idle(session, resumed=thread)
                 live.run(input_text, actual_model, actual_effort, options[2],
                          previous.get('session_id') if previous.get('provider') == 'codex' else None,
-                         on_ready=lambda:update(can_steer=True))
+                         on_ready=lambda:update(can_steer=True, mac_turn_id=getattr(live, 'turn_id', None)))
                 update(state='succeeded', returncode=0, can_steer=False)
                 return
             stream = claude_provider.Stream() if provider == 'claude' else None
@@ -582,7 +791,8 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
             with JOB_CONDITION:
                 ACTIVE_RUNS.pop(turn['id'], None)
                 turn['can_steer'] = False
-                persist(job_id)
+                if JOBS.get(job_id) is job:
+                    persist(job_id)
                 JOB_CONDITION.notify_all()
 
     threading.Thread(target=worker, daemon=True).start()
@@ -592,6 +802,13 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
 class Handler(BaseHTTPRequestHandler):
     def authorized(self) -> bool:
         return bool(CONTROL_TOKEN) and self.headers.get("Authorization") == f"Bearer {CONTROL_TOKEN}"
+
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError):
+            # Safari cancels an in-flight poll on chat switch and app suspension.
+            pass
 
     def send_json(self, value: dict, status: int = 200) -> None:
         with JOB_LOCK:
@@ -634,7 +851,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if path in {"/auth.js", "/ui.js", "/git-ui.js", "/ui.css", "/workspace.js", "/workspace.css", "/richtext.js", "/icon.svg", "/apple-touch-icon.png", "/vendor/markdown-it.min.js", "/vendor/highlight.min.js", "/vendor/pdf.min.mjs", "/vendor/pdf.worker.min.mjs"}:
+        if path in {"/auth.js", "/ui.js", "/mac-chats.js", "/git-ui.js", "/ui.css", "/workspace.js", "/workspace.css", "/richtext.js", "/icon.svg", "/apple-touch-icon.png", "/vendor/markdown-it.min.js", "/vendor/highlight.min.js", "/vendor/pdf.min.mjs", "/vendor/pdf.worker.min.mjs"}:
             data = (STATIC / path.removeprefix("/")).read_bytes()
             content_type = "text/css; charset=utf-8" if path.endswith(".css") else "image/svg+xml" if path.endswith(".svg") else "image/png" if path.endswith(".png") else "text/javascript; charset=utf-8" if path.endswith(".mjs") else "application/javascript; charset=utf-8"
             self.send_payload(data, content_type, static=True)
@@ -717,14 +934,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers(); self.wfile.write(data)
             except (ValueError, OSError):
                 self.send_json({"error": "Attachment not found"}, 404)
-        elif path == "/api/jobs":
-            with JOB_LOCK:
-                selected = self.headers.get('X-Selected-Chat')
-                jobs = [job if selected is None or job['id'] == selected else job_summary(job) for job in JOBS.values()]
-                self.send_json({"jobs": jobs, "server_time": timestamp()})
-        elif path.startswith("/api/jobs/"):
-            job = JOBS.get(path.rsplit("/", 1)[-1])
-            self.send_json(job or {"error": "job not found"}, 200 if job else 404)
+        elif path == '/api/mac-chats':
+            try:
+                self.send_json({'chats': browse_mac()})
+            except (ValueError, OSError):
+                self.send_json({'error':'Could not load Codex history on Mac. Try again.'}, 503)
+        elif path == "/api/jobs" or path.startswith("/api/jobs/"):
+            single = path != '/api/jobs'
+            selected = path.rsplit('/',1)[-1] if single else self.headers.get('X-Selected-Chat')
+            jobs = mobile_jobs(selected)
+            if single:
+                job = next((j for j in jobs if j['id'] == selected), None)
+                self.send_json(job or {'error':'job not found'}, 200 if job else 404)
+            else:
+                self.send_json({'jobs':jobs, 'server_time':timestamp()})
         else:
             self.send_json({"error": "not found"}, 404)
 
@@ -734,6 +957,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/jobs":
             self.send_json({"job_id": start_demo()}, 202)
+        elif self.path == '/api/mac-chats':
+            try:
+                length = int(self.headers.get('Content-Length','0'))
+                if not 0 < length <= 8192:
+                    raise ValueError('Invalid request.')
+                body = json.loads(self.rfile.read(length))
+                self.send_json(mac_action(body))
+            except (ValueError, OSError) as exc:
+                self.send_json({'error':str(exc)}, 400)
         elif self.path in {"/api/attachments", "/api/folders/create"}:
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -775,7 +1007,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict):
                     raise ValueError('Invalid stop request.')
-                self.send_json({'job':stop_provider(body.get('conversation_id'), body.get('turn_ids'))})
+                self.send_json({'job':display_job(stop_provider(body.get('conversation_id'), body.get('turn_ids')))})
             except (ValueError, OSError) as exc:
                 self.send_json({'error':str(exc)},400)
         elif self.path in {"/api/codex", "/api/steer"}:
@@ -807,7 +1039,7 @@ class Handler(BaseHTTPRequestHandler):
                     job_id = steer_provider(conversation_id, body.get('turn_id'), prompt, body.get('attachments', []))
                 else:
                     job_id = start_provider(provider, prompt, workspace, conversation_id, body.get("model", ""), body.get("effort", ""), body.get("attachments", []))
-                self.send_json({"job_id":job_id, "job":JOBS[job_id], "provider": provider, "workspace": workspace}, 202)
+                self.send_json({"job_id":job_id, "job":display_job(JOBS[job_id]), "provider": provider, "workspace": workspace}, 202)
             except ConversationBusy as exc:
                 self.send_json({"error": str(exc)}, 409)
             except ValueError as exc:
@@ -929,7 +1161,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         with JOB_LOCK:
             job = JOBS.get(self.path.rsplit("/", 1)[-1])
-            if not job:
+            if not job or job.get('hidden') or private(job.get('workspace'), workspace_settings()):
                 self.send_json({"error": "job not found"}, 404)
                 return
             if 'title' in body:

@@ -130,16 +130,19 @@ class LiveRun:
             command += ['-c', 'developer_instructions=' + json.dumps(self.developer_instructions)]
         return command
 
+    def connect(self):
+        self.process = subprocess.Popen(self.launch_command(), cwd=self.cwd,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+        self.request('initialize', {'clientInfo':{'name':'agent_workspace','version':'2.0'}, 'capabilities':{'experimentalApi':True}})
+        self.send({'method':'initialized','params':{}})
+
     def run(self, prompt, model='', effort='', images=(), session_id=None, on_ready=None):
         try:
             if self.stop_requested.is_set():
                 return
-            self.process = subprocess.Popen(self.launch_command(), cwd=self.cwd,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
-            self.reader = threading.Thread(target=self.read, daemon=True)
-            self.reader.start()
-            self.request('initialize', {'clientInfo':{'name':'agent_workspace','version':'2.0'}, 'capabilities':{'experimentalApi':True}})
-            self.send({'method':'initialized','params':{}})
+            self.connect()
             config = {'cwd':str(self.cwd), 'approvalPolicy':'never', 'sandbox':'danger-full-access'}
             if model:
                 config['model'] = model
@@ -147,6 +150,10 @@ class LiveRun:
                 config['threadId'] = session_id
             result = self.request('thread/resume' if session_id else 'thread/start', config)
             self.thread_id = result['thread']['id']
+            if session_id and session_id != self.thread_id:
+                raise ValueError('Codex returned a different conversation. No message was sent.')
+            if session_id and getattr(self, 'verify_resume', None):
+                self.verify_resume(result['thread'])
             self.emit({'type':'thread.started', 'thread_id':self.thread_id})
             if self.stop_requested.is_set():
                 return

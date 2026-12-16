@@ -417,3 +417,66 @@
 .folder-github{margin:0 20px 12px;text-align:center;flex:none}
 @media(hover:hover) and (pointer:fine){.github-repo-row:hover{background:#f3f3ee}}
 @media(max-width:380px){.github-dialog{padding:16px}}
+
+/* Mac history: a separate, temporary list with a fixed search bar and footer. */
+#browseMac{display:flex;flex:none;align-items:center;gap:9px;padding:0 10px;min-height:40px;border:0;border-radius:9px;background:none;color:#376658;margin:-5px 0 2px;font-size:13px;text-align:left;font-weight:500}
+#browseMac span{flex:1}
+#browseMac svg,.mac-sheet svg{width:17px;height:17px;flex:none}
+#browseMac:hover,#browseMac:active{background:#e8eee9}
+.mac-sheet{width:min(500px,calc(100% - 28px));max-width:none;max-height:calc(var(--viewport-height,100dvh) - 32px);margin:auto;padding:0;background:white;color:var(--ink);border:1px solid #deded9;border-radius:18px;box-shadow:0 12px 48px #19191324;overflow:hidden}
+.mac-sheet[open]{display:flex;flex-direction:column}
+.mac-sheet:has(.mac-list){height:min(680px,calc(var(--viewport-height,100dvh) - 32px))}
+.mac-sheet::backdrop{background:#1a1d1952}
+.mac-sheet [hidden]{display:none!important}
+.mac-sheet header,.mac-sheet footer{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 16px}
+.mac-sheet header{padding:8px 12px 6px 20px}
+.mac-sheet header h2{flex:1;font-weight:600;font-size:17px;margin:0}
+.mac-sheet button,.mac-toast button{border:0;background:none;min-height:44px;padding:0 12px;border-radius:10px;font-size:14px}
+.mac-sheet button:hover,.mac-row:hover{background:#f6f6f3}
+.mac-sheet header button{display:grid;place-items:center;min-width:44px;color:#61615d}
+.mac-filters{padding:0 18px 12px;border-bottom:1px solid var(--line)}
+.mac-filters input{width:100%;min-width:0;border:1px solid #e3e3df;background:#fafaf9;height:44px;border-radius:11px;padding:0 12px;font-size:16px}
+.mac-filters input::placeholder{font-size:14px}
+.mac-tabs{display:flex;gap:2px;background:#efefec;border-radius:10px;padding:3px;margin-top:10px}
+.mac-tabs button{padding:0 4px;flex:1;white-space:nowrap;font-size:13px;color:#66665f;min-height:36px;border-radius:8px}
+.mac-tabs button[aria-pressed=true]{background:white;color:var(--ink);box-shadow:0 1px 3px #0001;font-weight:500}
+.mac-list,.mac-preview,.mac-choices{overflow:auto;overscroll-behavior:contain;min-height:0;flex:1;padding:0 12px}
+.mac-row{display:flex;align-items:center;gap:6px;padding:5px 6px;border-bottom:1px solid #efefec}
+.mac-sheet .mac-title{flex:1;min-width:0;text-align:left;padding:8px 2px}
+.mac-title b,.mac-title small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mac-title b{font-weight:500;font-size:15px}
+.mac-sheet small,.mac-sheet footer span,.mac-empty,.mac-folder{font-size:12px;color:#6a6b63;overflow-wrap:anywhere}
+.mac-sheet small{display:block;margin-top:3px}
+.mac-sheet .mac-add{font-size:13px;font-weight:500;min-width:58px;color:#27604b;background:#eaf3ee}
+.mac-sheet .mac-add[data-added=true]{color:#64665e;background:#f3f3f0}
+.mac-sheet .mac-add:hover{background:#dfeae3}
+.mac-sheet footer{border-top:1px solid var(--line);padding:7px 18px}
+.mac-sheet footer button{font-weight:500;flex:none}
+.mac-sheet .mac-primary,.mac-sheet .mac-primary:hover{color:white;background:#282925;padding:0 16px}
+.mac-preview{padding:4px 20px 20px;overflow-wrap:anywhere}
+.mac-preview h3{font-size:16px;margin:0}
+.mac-question{background:#f1f1ee;padding:11px 14px;border-radius:14px;margin:18px 0 12px auto;max-width:92%;width:fit-content;white-space:pre-wrap}
+.mac-empty{text-align:center;margin:24px 0}
+.mac-error{color:#a04439;padding:10px 18px;font-size:13px;overflow:auto}
+.mac-folder{margin:0 20px 8px}
+.mac-choices{flex:0 1 auto;padding-bottom:10px}
+.mac-choices label,.mac-row label{display:flex;align-items:center;gap:12px;padding:12px;min-height:44px;border-radius:11px;cursor:pointer}
+.mac-choices label:has(:checked){background:#eff4ef}
+.mac-choices input,.mac-row input{flex:none;accent-color:#336b57;width:18px;height:18px;margin:0}
+.mac-toast{display:flex;align-items:center;gap:12px;position:fixed;z-index:40;bottom:calc(24px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);background:#262824;color:#fff;padding:3px 7px 3px 18px;border-radius:14px;white-space:nowrap;box-shadow:0 6px 20px #0002}
+.mac-toast button{color:#b7e9c9;font-weight:600}
+.mac-notice{background:#f2f3ef;color:#51594d;border-radius:12px;padding:12px 14px;font-size:13px;margin:8px 0}
+.state-tag.mac_busy{color:#2469ab;background:#eaf2fb}
+.task-dot.mac_busy{background:#3579c2}
+.mac-sheet[aria-busy=true] :is(.mac-list,.mac-filters,footer){pointer-events:none;opacity:.6}
+@media(max-width:720px){
+  .mac-sheet{top:calc(var(--viewport-top,0px) + 12px);bottom:auto;max-height:calc(var(--viewport-height,100dvh) - 24px)}
+  .mac-sheet:has(.mac-list){height:calc(var(--viewport-height,100dvh) - 24px)}
+  #browseMac,.mac-tabs button{min-height:44px}
+}
+.mac-settings{top:0;bottom:0}
+.mac-settings footer{justify-content:flex-end}
+.mac-notice button{display:block;border:0;border-radius:9px;background:#2b322e;color:white;padding:10px 16px;margin-top:9px;min-height:44px}
+@media(hover:none){.mac-row:hover,.mac-sheet button.mac-title:hover{background:transparent}}
+.chat-row-title .chat-unread{width:7px;height:7px;border-radius:50%;flex:none;background:#2864dc}
+.chat-complete{position:fixed;z-index:39;top:calc(env(safe-area-inset-top,0px) + 14px);left:50%;transform:translateX(-50%);max-width:calc(100vw - 40px);border:none;background:#262824;color:white;padding:12px 18px;min-height:44px;box-shadow:0 5px 20px #0002;border-radius:16px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

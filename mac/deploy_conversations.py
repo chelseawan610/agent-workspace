@@ -18,7 +18,7 @@ def main():
         name, _, value = line.removeprefix("export ").partition("=")
         if name.strip() == "CONTROL_TOKEN":
             token = shlex.split(value)[0]
-    request = urllib.request.Request("http://127.0.0.1:8000/api/jobs", headers={"Authorization": f"Bearer {token}"})
+    request = urllib.request.Request("http://127.0.0.1:8000/api/jobs", headers={"Authorization": f"Bearer {token}", "X-Selected-Chat":"none"})
     with urllib.request.urlopen(request, timeout=10) as response:
         jobs = json.load(response)["jobs"]
     if any(job.get("state") in {"queued", "running"} for job in jobs):
@@ -35,19 +35,18 @@ def main():
     shutil.copytree(runtime / "static", backup / "static")
     with sqlite3.connect(runtime / "jobs.sqlite3") as db, sqlite3.connect(backup / "jobs.sqlite3") as saved:
         db.backup(saved)
-        # Older versions did not persist some failure states and renames.
-        for job in jobs:
-            db.execute("INSERT OR REPLACE INTO jobs VALUES (?, ?)", (job["id"], json.dumps(job, ensure_ascii=False)))
+        # API results include transient desktop history. Never import view models
+        # into the canonical web jobs table during a deployment.
     shutil.copy2(source / "app.py", runtime / "app.py")
     shutil.copy2(source / "desktop_features.py", runtime / "desktop_features.py")
     shutil.copy2(source / "claude_provider.py", runtime / "claude_provider.py")
     shutil.copy2(source / "codex_live.py", runtime / "codex_live.py")
-    for filename in ('git_actions.py', 'github_actions.py', 'codex_project_policy.md'):
+    for filename in ('mac_history.py', 'git_actions.py', 'github_actions.py', 'codex_project_policy.md'):
         if (runtime / filename).exists():
             shutil.copy2(runtime / filename, backup / filename)
         shutil.copy2(source / filename, runtime / filename)
     shutil.copytree(source / 'static' / 'vendor', runtime / 'static' / 'vendor', dirs_exist_ok=True)
-    for filename in ("ui.js", "ui.css", "git-ui.js", "index.html", "auth.js", "manifest.webmanifest", "icon.svg", "apple-touch-icon.png", "workspace.js", "workspace.css", "richtext.js"):
+    for filename in ("mac-chats.js", "ui.js", "ui.css", "git-ui.js", "index.html", "auth.js", "manifest.webmanifest", "icon.svg", "apple-touch-icon.png", "workspace.js", "workspace.css", "richtext.js"):
         shutil.copy2(source / "static" / filename, runtime / "static" / filename)
     subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/com.chelsea.agent-control-plane"], check=True)
     print(f"Deployed. Preserved {len(jobs)} chats. Backup: {backup}")
