@@ -285,9 +285,8 @@
   const fileInput=document.createElement('input');fileInput.type='file';fileInput.multiple=true;fileInput.hidden=true;fileInput.setAttribute('aria-label','Choose files');document.body.append(fileInput);
   attach.onclick=()=>fileInput.click();
   let draft=[],activeUploads=0;const uploadQueue=[];const imageURLs=new Map();
-  try{draft=JSON.parse(sessionStorage.getItem('image_draft')||'[]').filter(item=>/^[a-f0-9]{32}$/.test(item.id)).slice(0,4).map(item=>({...item,state:'ready'}));}catch(_){}
+  const notify=()=>document.dispatchEvent(new Event('attachments-changed'));
   const attachmentRecord=({id,name,kind,mime,size})=>({id,name,kind,mime,size});
-  const notify=()=>{sessionStorage.setItem('image_draft',JSON.stringify(draft.filter(item=>item.state==='ready').map(attachmentRecord)));document.dispatchEvent(new Event('attachments-changed'));};
   async function imageURL(id,thumbnail=false){const key=thumbnail?`${id}:thumb`:id;if(imageURLs.has(id))return imageURLs.get(id);if(!imageURLs.has(key))imageURLs.set(key,(async()=>{const response=await fetch(`/api/attachments/${encodeURIComponent(id)}${thumbnail?'?preview=1':''}`,{headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`}});if(!response.ok)throw new Error('Image is unavailable');return URL.createObjectURL(await response.blob());})().catch(error=>{imageURLs.delete(key);throw error;}));return imageURLs.get(key);}
   function bindGallerySwipe(stage,isZoomed,onStep,onDrag=()=>{},onReset=()=>{}){
     let gesture=null;
@@ -419,7 +418,7 @@
       const result=await postImage(item,{name:item.name,kind:item.kind,data:encoded});Object.assign(item,result.attachment,{state:'ready'});
       if(item.kind!=='file')imageURLs.set(item.id,Promise.resolve(item.localURL));
     }catch(error){if(!item.cancelled){item.state='failed';item.error=error.message;showAttachmentError(`${item.name}: ${error.message}`);}}
-    finally{activeUploads--;item.inFlight=false;item.xhr=null;drawImages();notify();let next;while((next=uploadQueue.shift())){next.waiting=false;if(!next.cancelled){upload(next);break;}}}
+    finally{activeUploads--;item.inFlight=false;item.xhr=null;drawImages();notify();document.dispatchEvent(new CustomEvent('upload-finished',{detail:item}));let next;while((next=uploadQueue.shift())){next.waiting=false;if(!next.cancelled){upload(next);break;}}}
   }
   async function addFiles(files){for(const file of [...files]){if(draft.length>=4){showAttachmentError('Attach up to four files or images per message.');break;}const image=file.type.startsWith('image/')||/\.(png|jpe?g|webp|heic|heif|avif|gif)$/i.test(file.name);const documentFile=/\.(pdf|docx?|xlsx?|pptx?|rtf|odt|ods|odp|pages|numbers|key|csv|tsv|txt|md|jsonl?|ya?ml|toml|xml|ini|cfg|conf|lock|py|js|jsx|ts|tsx|mjs|html|css|scss|sql|ipynb|log|tex|r|rb|go|rs|java|c|cc|cpp|h|cs|php|swift|kt|dart|sh|zsh|fish|ps1|bat|graphql|proto|vue|svelte)$/i.test(file.name)||/^(dockerfile|makefile|readme|license|\.gitignore|\.env\.example)$/i.test(file.name);if(!image&&!documentFile){showAttachmentError('Choose a PDF, Office document, text, data or source-code file.');continue;}if(file.size>(image?25:8)*1024*1024){showAttachmentError(`${file.name} is larger than ${image?25:8} MB.`);continue;}const item={name:file.name||'Pasted image',kind:image?'image':'file',file,state:'queued',localURL:image?URL.createObjectURL(file):null};draft.push(item);upload(item);}drawImages();}
   function showAttachmentError(message){const box=document.querySelector('#sendError');if(box){box.textContent=message;box.hidden=false;}}
@@ -430,9 +429,9 @@
   async function downloadFile(button){if(button.disabled)return;button.disabled=true;try{const response=await fetch('/api/attachments/'+encodeURIComponent(button.dataset.fileId),{headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`}});if(!response.ok)throw Error('File is unavailable');const url=URL.createObjectURL(await response.blob()),link=document.createElement('a');link.href=url;link.download=button.dataset.fileName;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}catch(error){showAttachmentError(error.message);}finally{button.disabled=false;}}
   function hydrateImages(root){root.querySelectorAll('button.message-file-download').forEach(button=>button.onclick=()=>downloadFile(button));root.querySelectorAll('button.message-file-preview').forEach(button=>button.onclick=()=>openAttachmentPreview(button.dataset.fileId,button.dataset.fileName));root.querySelectorAll('img[data-image-id]').forEach(img=>{imageURL(img.dataset.imageId,true).then(url=>{img.src=url;}).catch(()=>{img.alt='Image unavailable';});img.onclick=()=>{const group=[...(img.closest('.message-images')||img.parentElement).querySelectorAll('img[data-image-id]')].map(node=>({id:node.dataset.imageId,name:node.alt}));preview(img.dataset.imageId,img.alt,group);};});}
   window.workspaceFeatures={openFolders,openFiles,openAttachmentPreview,loadModels,chooseClaude,snapshot:()=>({...settings(),attachments:draft.filter(item=>item.state==='ready').map(item=>item.id)}),hasPendingImages:()=>draft.some(item=>item.state!=='ready'),clearImages,hydrateImages,
-    swapDraft:(next=[])=>{const previous=draft;draft=next;drawImages();notify();return previous;},
+    draftItems:()=>draft,
+    swapDraft:(next=[])=>{const previous=draft;draft=next;drawImages();return previous;},
     attachmentRecords:()=>draft.filter(item=>item.state==='ready').map(attachmentRecord),
-    restoreImages:(records)=>{if(!draft.length){draft=records.map(item=>({...item,state:'ready'}));drawImages();notify();}},
     setProvider:(value,config)=>{provider=value;if(config){preferences[provider]={model:config.model||'',effort:config.effort||''};localStorage.setItem('agent_model_preferences',JSON.stringify(preferences));}syncModel();},
     isAvailable:()=>capabilities?.[provider]?.available!==false};
   drawImages();

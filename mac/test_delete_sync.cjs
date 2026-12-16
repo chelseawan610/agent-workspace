@@ -5,7 +5,7 @@ async function check(fail){
  let finish,closed=false,rendered=[],cached=[],warning='';
  const job={id:'delete-me',title:'Test chat',workspace:'/test'},keep={id:'keep'};
  const deleted=new Set(),request=new Promise(resolve=>finish=resolve);
- const context=vm.createContext({conversationMutationEpoch:0,deletedChatIds:deleted,confirmedDeletedChatIds:new Set(),latestJobs:[job,keep],pendingSubmissions:new Map(),pendingGuidance:new Map(),
+ const context=vm.createContext({discardDraft(){},conversationMutationEpoch:0,deletedChatIds:deleted,confirmedDeletedChatIds:new Set(),latestJobs:[job,keep],pendingSubmissions:new Map(),pendingGuidance:new Map(),
    selectedJobId:'keep',sessionStorage:{getItem:()=>null},localStorage:{getItem:()=> 'test-token'},
    visibleJobs:jobs=>jobs.filter(j=>!deleted.has(j.id)),lastJobsSignature:'',
    renderTaskList:jobs=>rendered=jobs.map(j=>j.id),cacheDeletionState:()=>cached=context.latestJobs.map(j=>j.id),

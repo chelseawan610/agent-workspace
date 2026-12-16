@@ -10,6 +10,7 @@
     if(['Tab','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key))document.documentElement.dataset.sidebarInput='keyboard';
   },true);
   const promptInput = document.querySelector("#prompt");
+  promptInput.autocomplete="off";
   function installMessageResizeAnchor(messages) {
     if(!messages||typeof ResizeObserver==='undefined')return;
     let height=messages.clientHeight;
@@ -286,22 +287,191 @@
   function markdown(text) {
     return window.chatPresentation.markdown(text);
   }
-  let selectedJobId = sessionStorage.getItem("selected_job") || "";
+  const cacheScope=()=>{let hash=2166136261;for(const char of localStorage.getItem('control_token')||'')hash=Math.imul(hash^char.charCodeAt(0),16777619);return hash>>>0;};
+  const draftPrefix='composer.v2.'+cacheScope()+'.';
+  const draftLocation=draftPrefix+'location';
+  const draftStorageKey=key=>draftPrefix+'draft.'+key;
   const composerDrafts=new Map();
-  try{for(const [key,value] of Object.entries(JSON.parse(sessionStorage.getItem('conversation_drafts')||'{}')))if(typeof value==='string')composerDrafts.set(key,{text:value,attachments:[]});}catch(_){}
-  let activeDraftKey=selectedJobId||`new:${document.querySelector('#workspace')?.value||'general'}`;
-  const persistComposerDrafts=()=>{const values={};for(const [key,draft] of composerDrafts)if(draft.text)values[key]=draft.text;try{sessionStorage.setItem('conversation_drafts',JSON.stringify(values));}catch(_){}};
+  // A brand-new chat has no permanent ID until the first request returns.
+  const pendingDraftOrigins=new Map();
+  const hasContent=draft=>Boolean(draft.text||draft.attachments.length||draft.editing);
+  const blankDraft=()=>({text:'',attachments:[]});
+  const editBar=document.createElement('div');
+  editBar.className='edit-bar';editBar.hidden=true;
+  editBar.innerHTML='<span role="status">Editing · sends as a new message</span><button type="button">Cancel</button>';
+  document.querySelector('.composer').prepend(editBar);
+  const readLocation=()=>sessionStorage.getItem(draftLocation)||localStorage.getItem(draftLocation);
+  const initialLocation=readLocation();
+  let activeDraftKey=initialLocation||sessionStorage.getItem('selected_job')||'new:general';
+  let selectedJobId=activeDraftKey.startsWith('new:')?'':activeDraftKey;
+
+  const rememberLocation=()=>{
+    const key=pendingDraftOrigins.get(activeDraftKey)||activeDraftKey;
+    if(key.startsWith('pending-'))return;
+    try{
+      sessionStorage.setItem(draftLocation,key);
+      localStorage.setItem(draftLocation,key);
+    }catch(_){draftWarning();}
+  };
+  function draftWarning(){
+    mutationError('Draft could not be saved on this device. Keep this tab open or copy your text.');
+  }
+  // Save references to completed uploads only. File objects, blob URLs, and
+  // in-flight requests must stay in memory, even when switching conversations.
+  function storedDraft(draft){
+    const attachments=draft.attachments.filter(item=>item.id&&item.state==='ready')
+      .map(({id,name,kind,mime,size})=>({id,name,kind,mime,size,state:'ready'}));
+    const saved={text:draft.text,attachments};
+    if(draft.editing){
+      saved.editing=draft.editing;
+      saved.previous=storedDraft(draft.previous);
+    }
+    return saved;
+  }
+  function readDraft(key){
+    if(composerDrafts.has(key))return composerDrafts.get(key);
+    let draft=blankDraft();
+    try{
+      const saved=JSON.parse(localStorage.getItem(draftStorageKey(key))||'null');
+      if(typeof saved?.text==='string'&&Array.isArray(saved.attachments))draft=saved;
+    }catch(_){}
+    composerDrafts.set(key,draft);
+    return draft;
+  }
+  function writeDraft(key,draft){
+    composerDrafts.set(key,draft);
+    const saved=storedDraft(draft);
+    // If the tab is evicted mid-send, recover new typing in the project's
+    // new-chat composer. Never overwrite a separate draft opened there.
+    const origin=pendingDraftOrigins.get(key);
+    if(origin&&hasContent(readDraft(origin)))return;
+    const name=draftStorageKey(origin||key);
+    const save=()=>{
+      if(hasContent(saved))localStorage.setItem(name,JSON.stringify(saved));
+      else localStorage.removeItem(name);
+    };
+    try{save();}catch(_){
+      // Prefer an unsent message to the replaceable chat history cache.
+      try{localStorage.removeItem('workspace_snapshot');save();}catch(_){draftWarning();}
+    }
+  }
+  function discardDraft(key){
+    composerDrafts.delete(key);
+    localStorage.removeItem(draftStorageKey(key));
+  }
+  function persistComposerDrafts(){
+    const draft=readDraft(activeDraftKey);
+    draft.text=promptInput.value;
+    draft.attachments=window.workspaceFeatures.draftItems();
+    writeDraft(activeDraftKey,draft);
+    rememberLocation();
+  }
+  function displayDraft(key,draft){
+    activeDraftKey=key;
+    composerDrafts.set(key,draft);
+    promptInput.value=draft.text;
+    editBar.hidden=!draft.editing;
+    window.workspaceFeatures.swapDraft(draft.attachments);
+    resizeComposer();
+  }
   function switchComposerDraft(key){
     if(key===activeDraftKey)return;
-    const old=composerDrafts.get(activeDraftKey)||{text:'',attachments:[]};
-    old.text=promptInput.value;old.attachments=window.workspaceFeatures?.swapDraft([])||[];
-    if(old.text||old.attachments.length)composerDrafts.set(activeDraftKey,old);else composerDrafts.delete(activeDraftKey);
-    const next=composerDrafts.get(key)||{text:'',attachments:[]};
-    activeDraftKey=key;promptInput.value=next.text||'';window.workspaceFeatures?.swapDraft(next.attachments||[]);
-    resizeComposer();persistComposerDrafts();updateSendState();
+    displayDraft(key,readDraft(key));
+    rememberLocation();updateSendState();
   }
-  promptInput.value=composerDrafts.get(activeDraftKey)?.text||promptInput.value;
-  promptInput.addEventListener('input',()=>{const draft=composerDrafts.get(activeDraftKey)||{attachments:[]};draft.text=promptInput.value;composerDrafts.set(activeDraftKey,draft);persistComposerDrafts();});
+  function beginEdit(turn){
+    const current=readDraft(activeDraftKey);
+    if(current.editing||isSubmitting())return;
+    const edited={text:turn.prompt||'',attachments:(turn.attachments||[]).map(a=>({...a,state:'ready'})),
+      editing:turn.id,previous:current};
+    displayDraft(activeDraftKey,edited);
+    persistComposerDrafts();updateSendState();
+    promptInput.focus({preventScroll:true});
+    promptInput.setSelectionRange(promptInput.value.length,promptInput.value.length);
+  }
+  editBar.querySelector('button').onclick=()=>{
+    const old=readDraft(activeDraftKey).previous;
+    if(!old)return;
+    window.workspaceFeatures.clearImages();
+    displayDraft(activeDraftKey,old);persistComposerDrafts();updateSendState();
+    promptInput.focus({preventScroll:true});
+  };
+  // Keep the outgoing draft on disk until the server confirms. New typing
+  // during the request goes to a separate, live composer buffer.
+  function takeDraft(localId){
+    const key=activeDraftKey;
+    const original=readDraft(key);
+    const next=original.previous||blankDraft();
+    if(key!==localId){
+      pendingDraftOrigins.set(localId,key);
+      composerDrafts.set(key,blankDraft());
+    }
+    displayDraft(localId,next);
+    updateSendState();
+    return {key,original};
+  }
+  function settleDraft(outgoing,localId,target,success){
+    const next=readDraft(localId);
+    pendingDraftOrigins.delete(localId);
+    if(localId!==target)discardDraft(localId);
+    if(outgoing.key!==localId){
+      if(hasContent(readDraft(outgoing.key))){
+        if(!success)return;
+      }else if(success)discardDraft(outgoing.key);
+    }
+    if(activeDraftKey===localId){activeDraftKey=target;rememberLocation();}
+    const restoreEdit=outgoing.original.editing&&next===outgoing.original.previous;
+    if(!success&&(restoreEdit||!hasContent(next))){
+      writeDraft(target,outgoing.original);
+      if(activeDraftKey===target)displayDraft(target,outgoing.original);
+    }else writeDraft(target,next);
+  }
+  function remapProjectDrafts(remap){
+    const prefix=draftStorageKey('new:');
+    const keys=new Set([...composerDrafts.keys(),...Object.keys(localStorage)
+      .filter(k=>k.startsWith(prefix)).map(k=>k.slice(draftStorageKey('').length))]);
+    for(const key of keys){
+      if(!key.startsWith('new:'))continue;
+      const target='new:'+remap(key.slice(4));
+      if(target===key)continue;
+      writeDraft(target,readDraft(key));discardDraft(key);
+      if(activeDraftKey===key){activeDraftKey=target;rememberLocation();}
+    }
+  }
+  function initDrafts(){
+    try{
+      // Migrate drafts saved by the previous version of this tab.
+      const legacy=JSON.parse(sessionStorage.getItem('conversation_drafts')||'{}');
+      for(const [key,text] of Object.entries(legacy)){
+        if(typeof text==='string'&&text&&!localStorage.getItem(draftStorageKey(key)))writeDraft(key,{text,attachments:[]});
+      }
+      const images=JSON.parse(sessionStorage.getItem('image_draft')||'[]');
+      const current=readDraft(activeDraftKey);
+      if(!initialLocation&&images.length&&!current.attachments.length){
+        current.attachments=images.filter(i=>/^[a-f0-9]{32}$/.test(i.id)).slice(0,4).map(i=>({...i,state:'ready'}));
+        writeDraft(activeDraftKey,current);
+      }
+      sessionStorage.removeItem('image_draft');
+      sessionStorage.removeItem('conversation_drafts');
+      sessionStorage.removeItem('selected_job');
+    }catch(_){}
+    if(activeDraftKey.startsWith('new:'))selectWorkspace(activeDraftKey.slice(4));
+    displayDraft(activeDraftKey,readDraft(activeDraftKey));
+    rememberLocation();updateSendState();
+    promptInput.addEventListener('input',persistComposerDrafts);
+    document.addEventListener('attachments-changed',persistComposerDrafts);
+    document.addEventListener('upload-finished',event=>{
+      for(const [key,draft] of composerDrafts){
+        if((key!==activeDraftKey&&draft.attachments.includes(event.detail))||
+           draft.previous?.attachments.includes(event.detail))writeDraft(key,draft);
+      }
+    });
+    const flush=()=>{
+      if(promptInput.value!==readDraft(activeDraftKey).text)persistComposerDrafts();
+    };
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)flush();});
+    window.addEventListener('pagehide',flush);
+  }
   const pendingSubmissions = new Map();
   const pendingGuidance = new Map();
   let conversationMutationEpoch = 0;
@@ -320,6 +490,24 @@
     const images=(turn.attachments||[]).map(attachmentMarkup).join('');
     return `<div class="bubble user" data-message-key="${escapeHtml(messageKey(turn))}:user">${images?`<div class="message-images">${images}</div>`:''}${escapeHtml(turn.prompt)}</div>`;
   }
+  function editButton(turn){
+    return `<button type="button" data-edit-message="${escapeHtml(turn.id)}" aria-label="Edit message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg>Edit</button>`;
+  }
+  function editAction(turn){
+    return `<div class="message-edit" data-message-key="${escapeHtml(turn.id)}:edit">${editButton(turn)}</div>`;
+  }
+  function stoppedNotice(turn,job){
+    const text=turn.started_at?'Stopped. Existing changes are kept.':'Cancelled before starting. This message was not executed.';
+    const edit=turn.id&&turn.prompt&&!job.mac_notice?editButton(turn):'';
+    return `<div class="stopped-notice" data-message-key="${escapeHtml(turn.id)}:stopped"><span role="status">${text}</span>${edit}</div>`;
+  }
+  document.querySelector('#messages').addEventListener('click',event=>{
+    const button=event.target.closest('[data-edit-message]');
+    if(!button||button.disabled)return;
+    const job=latestJobs.find(item=>item.id===selectedJobId);
+    const turn=job?.turns?.find(item=>item.id===button.dataset.editMessage);
+    if(turn&&!job.mac_notice&&!turn.local_pending)beginEdit(turn);
+  });
   function pendingBubble(turn) {
     return `<div class="pending-reply" role="status" data-message-key="${escapeHtml(messageKey(turn))}:pending">${turn.state==='failed'?'<span class="pending-failed">Not confirmed sent. Check the connection before retrying.</span>':'<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Sending…</span>'}</div>`;
   }
@@ -448,6 +636,10 @@
     for (const [turnIndex, turn] of turns.entries()) {
     if(job.mac_notice&&!job.turns?.length)break;
     parts.push(userBubble({...turn,id:turn.id||String(turnIndex)}));
+    if(!turn.local_pending&&turn.prompt&&turn.id&&!job.mac_notice&&
+       (turn.state==='failed'||(turnIndex===turns.length-1&&turn.state==='succeeded'))){
+      parts.push(editAction(turn));
+    }
     if (turn.local_pending) {
       parts.push(pendingBubble(turn));
       continue;
@@ -459,7 +651,7 @@
       parts.push(`<div class="bubble user guidance-message" data-message-key="${escapeHtml(message.id)}:guidance">${pictures?`<div class="message-images">${pictures}</div>`:''}${escapeHtml(message.prompt)}<small>${message.pending?'Sending guidance…':'Guidance sent to this turn'}</small></div>`);
     }
     if(turn.state==='stopped'&&!turn.started_at){
-      parts.push(`<p class="stopped-notice" role="status" data-message-key="${escapeHtml(turn.id)}:cancelled">Cancelled before starting · this message was not executed.</p>`);
+      parts.push(stoppedNotice(turn,job));
       continue;
     }
     if (turn.state === 'queued') {
@@ -496,10 +688,10 @@
     const step = stepForTurn({...turn, state});
     const preferenceKey=`${job.id}:${key}:${active?'live':'done'}`;
     const shouldOpen=activityPreferences.has(preferenceKey)?activityPreferences.get(preferenceKey):active||['failed','stopped','mac_busy'].includes(state);
-    parts.push(`<details class="activity" data-key="${key}" data-preference="${escapeHtml(preferenceKey)}" ${shouldOpen?'open':''} data-state="${escapeHtml(state)}" data-step="${escapeHtml(step)}" data-started="${escapeHtml(turn.started_at || '')}" data-finished="${escapeHtml(turn.finished_at || '')}" data-last-output="${escapeHtml(turn.last_output_at || '')}"><summary><i class="activity-mark"></i><span class="activity-label">${escapeHtml(step)}</span>${tools.length ? `<span class="activity-count">· ${tools.length} tool${tools.length === 1 ? '' : 's'}</span>` : ''}<span class="activity-clock"></span></summary><div class="activity-body"><p class="activity-info">${active ? "Waiting for updates…" : activity.length ? "Progress and tool details" : "Answered directly · no tools used."}</p>${activity.join('')}</div></details>`);
+    if(state!=='stopped'||activity.length)parts.push(`<details class="activity" data-key="${key}" data-preference="${escapeHtml(preferenceKey)}" ${shouldOpen?'open':''} data-state="${escapeHtml(state)}" data-step="${escapeHtml(step)}" data-started="${escapeHtml(turn.started_at || '')}" data-finished="${escapeHtml(turn.finished_at || '')}" data-last-output="${escapeHtml(turn.last_output_at || '')}"><summary><i class="activity-mark"></i><span class="activity-label">${escapeHtml(step)}</span>${tools.length ? `<span class="activity-count">· ${tools.length} tool${tools.length === 1 ? '' : 's'}</span>` : ''}<span class="activity-clock"></span></summary><div class="activity-body"><p class="activity-info">${active ? "Waiting for updates…" : activity.length ? "Progress and tool details" : "Answered directly · no tools used."}</p>${activity.join('')}</div></details>`);
     const reply = lastReply?.text || (!items.length && turn.provider === "claude" && state !== "failed" ? turn.output : "");
     if (reply) parts.push(`<div class="final-answer markdown">${markdown(reply)}</div>`);
-    if(state==='stopped')parts.push(`<p class="stopped-notice">${turn.started_at?'Stopped. Partial output and file changes are kept.':'Cancelled before starting. This message was not executed.'}</p>`);
+    if(state==='stopped')parts.push(stoppedNotice(turn,job));
     if (state === "failed") {
       const warning = failureMessage(turn,items);
       parts.push(`<p class="run-warning">${escapeHtml(warning)}</p>`);
@@ -598,7 +790,13 @@
     const state=composerState(active,hasDraft,uploading,isSubmitting(),stopRequests.has(selectedJobId));
     document.querySelector('#claude').disabled=Boolean(active?.mac_thread);
     if(active?.mac_notice){state.sendDisabled=true;state.label='View only';}
-    if(active?.cachedSummary){state.sendDisabled=true;state.steerDisabled=true;state.steerTitle='Loading this conversation before sending guidance.';}
+    const editing=!editBar.hidden;
+    if(editing){
+      state.showSteer=false;state.action='send';state.label='Send';
+      state.sendDisabled=state.busy||state.sendDisabled;
+    }
+    document.querySelectorAll('[data-edit-message]').forEach(b=>{b.disabled=editing||isSubmitting();});
+    if((selectedJobId&&!active)||active?.cachedSummary){state.sendDisabled=true;state.steerDisabled=true;state.steerTitle='Loading this conversation before sending guidance.';}
     send.disabled=state.sendDisabled;send.dataset.action=state.action;
     send.classList.toggle('is-stop',state.action==='stop');
     const content=state.action==='stop'&&!state.stopping&&!isSubmitting()?stopIcon:state.label;
@@ -620,7 +818,15 @@
       const response=await fetch('/api/stop',{method:'POST',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},body:JSON.stringify({conversation_id:job.id,turn_ids:turnIds}),signal:AbortSignal.timeout(25000)});
       const data=await response.json();if(!response.ok)throw Error(data.error||'Stop request failed.');
       conversationMutationEpoch++;
-      if(data.job){latestJobs=latestJobs.map(item=>item.id===job.id?data.job:item);if(selectedJobId===job.id)window.renderMessages(data.job);renderTaskList(latestJobs);}
+      if(data.job){
+        latestJobs=latestJobs.map(item=>item.id===job.id?data.job:item);
+        if(selectedJobId===job.id){
+          window.renderMessages(data.job);
+          const messages=document.querySelector('#messages');
+          messages.scrollTop=messages.scrollHeight;
+        }
+        renderTaskList(latestJobs);
+      }
     }catch(error){if(selectedJobId===job.id){sendError.textContent=`Stop not confirmed: ${error.message} Refresh the connection and check the run before retrying.`;sendError.hidden=false;}}
     finally{stopRequests.delete(job.id);updateSendState();void poll().catch(()=>{});}
   }
@@ -636,22 +842,22 @@
     conversationMutationEpoch++;
     const guidance={id:`guidance-${Date.now()}`,turnId:turn.id,prompt,attachments:window.workspaceFeatures?.attachmentRecords()||[],pending:true};
     pendingGuidance.set(job.id,guidance);
-    input.value='';composerDrafts.delete(activeDraftKey);persistComposerDrafts();resizeComposer();window.workspaceFeatures?.clearImages();
+    const outgoing=takeDraft(job.id);
     window.renderMessages(job);updateSendState();
     try{
       const response=await fetch('/api/steer',{method:'POST',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},
         body:JSON.stringify({conversation_id:job.id,turn_id:turn.id,prompt,attachments:settings.attachments||[]}),signal:AbortSignal.timeout(45000)});
       const data=await response.json();if(!response.ok)throw Error(data.error||`HTTP ${response.status}`);
       conversationMutationEpoch++;
+      settleDraft(outgoing,job.id,job.id,true);
       pendingGuidance.delete(job.id);
       if(data.job){latestJobs=latestJobs.map(item=>item.id===job.id?data.job:item);if(selectedJobId===job.id)window.renderMessages(data.job);}
       void poll().catch(()=>{});
     }catch(error){
+      settleDraft(outgoing,job.id,job.id,false);
       pendingGuidance.delete(job.id);
       if(selectedJobId===job.id){sendError.textContent=`Guidance not confirmed: ${error.message}. Check the chat before retrying.`;sendError.hidden=false;
-        if(!input.value){input.value=prompt;resizeComposer();window.workspaceFeatures?.restoreImages(guidance.attachments);composerDrafts.set(activeDraftKey,{text:prompt,attachments:[]});persistComposerDrafts();}
         lastMessageSignature='';window.renderMessages(latestJobs.find(item=>item.id===job.id));}
-      else composerDrafts.set(job.id,{text:prompt,attachments:guidance.attachments});
     }finally{submittingChats.delete(job.id);updateSendState();}
   };
   if (send) send.onclick = async () => {
@@ -680,11 +886,9 @@
       job:{...(original||{}),id:localId,title:original?.title||prompt.slice(0,34),provider,workspace,model:turn.model,effort:turn.effort,created_at:original?.created_at||turn.created_at}};
     pendingSubmissions.set(localId,pendingSubmission);
     selectedJobId = localId;
-    composerDrafts.delete(activeDraftKey);activeDraftKey=localId;persistComposerDrafts();
+    const outgoing=takeDraft(localId);
     latestJobs = mergePending(latestJobs);
-    const input=document.querySelector('#prompt');
-    input.value=''; resizeComposer();
-    window.workspaceFeatures?.clearImages();
+
     showOutgoing(latestJobs.find(job=>job.id===localId),turn);
     try {
       await afterMessagePaint();
@@ -703,8 +907,8 @@
       if(messages.dataset.job===localId)messages.dataset.job=data.job_id;
       if(pendingSubmissions.get(localId)===pendingSubmission){pendingSubmissions.delete(localId);if(!data.job){pendingSubmission.job.id=data.job_id;pendingSubmissions.set(data.job_id,pendingSubmission);}}
       latestJobs=latestJobs.map(job=>job.id===localId?{...job,id:data.job_id}:job);
-      if(selectedJobId===localId){selectedJobId=data.job_id;sessionStorage.setItem('selected_job',selectedJobId);}
-      if(activeDraftKey===localId)activeDraftKey=data.job_id;
+      if(selectedJobId===localId)selectedJobId=data.job_id;
+      settleDraft(outgoing,localId,data.job_id,true);
       if(data.job){
         latestJobs=latestJobs.map(job=>job.id===data.job_id?data.job:job);
         if(selectedJobId===data.job_id)window.renderMessages(data.job);
@@ -714,12 +918,12 @@
     } catch (error) {
       if(selectedJobId===localId){sendError.textContent = `Could not send: ${error.message || error}`;sendError.hidden = false;}
       if(pendingSubmissions.get(localId)===pendingSubmission){
+        settleDraft(outgoing,localId,outgoing.key,false);
         pendingSubmission.turn.state='failed';
         latestJobs=mergePending(latestJobs.map(job=>job.id===localId?{...job,turns:history}:job));
         if(selectedJobId===localId){
           window.renderMessages(latestJobs.find(job=>job.id===localId));
-          if(!input.value){input.value=prompt;resizeComposer();window.workspaceFeatures?.restoreImages(turn.attachments);composerDrafts.set(activeDraftKey,{text:prompt,attachments:[]});persistComposerDrafts();}
-          if(!conversationId){selectedJobId='';sessionStorage.removeItem('selected_job');}
+          if(!conversationId)selectedJobId='';
         }
       }
     } finally {
@@ -938,6 +1142,7 @@
       projectSettings=Object.fromEntries(Object.entries(projectSettings).map(([key,value])=>[remap(key),key===path?{...value,name}:value]));
       latestJobs=latestJobs.map(job=>({...job,workspace:remap(job.workspace)}));
       lastWorkspaceData={...lastWorkspaceData,settings:projectSettings,hidden:[...hiddenProjects],workspaces:lastWorkspaceData.workspaces.map(item=>({...item,id:remap(item.id),name:item.id===path?name:item.name}))};
+      remapProjectDrafts(remap);
       const select=document.querySelector('#workspace'),selected=remap(select.value);
       for(const option of select.options){const old=option.value;option.value=remap(old);if(old===path)option.textContent=name;}
       select.value=selected;localStorage.setItem('selected_workspace',selected);
@@ -993,7 +1198,6 @@
     switchComposerDraft(job.id);
     selectedJobId = job.id;
     conversationMutationEpoch++;
-    sessionStorage.setItem("selected_job", selectedJobId);
     lastJobsSignature = ""; lastMessageSignature = "";
     setProvider(job.provider || "codex");
     window.workspaceFeatures?.setProvider(job.provider || "codex", {model:job.model,effort:job.effort});
@@ -1007,12 +1211,11 @@
     window.closeTaskSidebar?.();
     if(job.cachedSummary){cancelPoll();void poll(true);}
   }
-  function newConversation(path='general', keepImages=false, keepSidebar=false) {
+  function newConversation(path='general', keepSidebar=false) {
     if(pendingSubmissions.get(selectedJobId)?.turn.state==='failed')pendingSubmissions.delete(selectedJobId);
-    const newKey=`new:${path}`;switchComposerDraft(newKey);
-    composerDrafts.delete(newKey);promptInput.value='';if(!keepImages)window.workspaceFeatures?.clearImages();persistComposerDrafts();
+    switchComposerDraft(`new:${path}`);
     selectWorkspace(path);
-    selectedJobId = ""; sessionStorage.removeItem("selected_job");
+    selectedJobId = "";
     lastJobsSignature = ""; lastMessageSignature = "";
     const messages = document.querySelector("#messages");
     messages.dataset.job = "";
@@ -1043,13 +1246,13 @@
     pendingSubmissions.delete(job.id);pendingGuidance.delete(job.id);
     if(sessionStorage.getItem('pending_job')===job.id)sessionStorage.removeItem('pending_job');
     dialog.close();
-    if(selectedJobId===job.id)newConversation('general',false,true);
+    if(selectedJobId===job.id)newConversation('general',true);
     lastJobsSignature='';renderTaskList(latestJobs);cacheDeletionState();
     try{
       const response=await fetch(`/api/jobs/${encodeURIComponent(job.id)}`,{method:'DELETE',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`},signal:AbortSignal.timeout(15000)});
       // Already deleted on another device is also success.
       if(!response.ok&&response.status!==404){const result=await response.json();throw Error(result.error||'Please retry.');}
-      conversationMutationEpoch++;confirmedDeletedChatIds.add(job.id);cacheDeletionState();
+      conversationMutationEpoch++;confirmedDeletedChatIds.add(job.id);discardDraft(job.id);cacheDeletionState();
     }catch(error){
       conversationMutationEpoch++;deletedChatIds.delete(job.id);
       if(!latestJobs.some(item=>item.id===job.id))latestJobs.push(job);
@@ -1286,11 +1489,11 @@
       const button=dialog.querySelector('[data-remove]');button.disabled=true;
       const removed=latestJobs.filter(job=>job.workspace===path);
       removed.forEach(job=>deletedChatIds.add(job.id));latestJobs=visibleJobs(latestJobs);
-      if(removed.some(job=>job.id===selectedJobId))newConversation('general',false,true);
+      if(activeDraftKey==='new:'+path||removed.some(job=>job.id===selectedJobId))newConversation('general',true);
       conversationMutationEpoch++;removingProjects.add(path);hiddenProjects.add(path);rememberedProjects.delete(path);
       lastWorkspaceData={...lastWorkspaceData,hidden:[...hiddenProjects],workspaces:lastWorkspaceData.workspaces.filter(item=>item.id!==path)};
       dialog.close();lastJobsSignature='';renderTaskList(latestJobs);cacheDeletionState();
-      try {const response=await fetch('/api/workspaces/remove',{method:'POST',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},body:JSON.stringify({path,delete_chats:true}),signal:AbortSignal.timeout(15000)});const data=await response.json();if(!response.ok)throw Error(data.error);conversationMutationEpoch++;removed.forEach(job=>confirmedDeletedChatIds.add(job.id));removingProjects.delete(path);cacheDeletionState();}
+      try {const response=await fetch('/api/workspaces/remove',{method:'POST',headers:{Authorization:`Bearer ${localStorage.getItem('control_token')}`,'Content-Type':'application/json'},body:JSON.stringify({path,delete_chats:true}),signal:AbortSignal.timeout(15000)});const data=await response.json();if(!response.ok)throw Error(data.error);conversationMutationEpoch++;removed.forEach(job=>{confirmedDeletedChatIds.add(job.id);discardDraft(job.id);});discardDraft('new:'+path);removingProjects.delete(path);cacheDeletionState();}
       catch(error){conversationMutationEpoch++;removed.forEach(job=>{deletedChatIds.delete(job.id);if(!latestJobs.some(item=>item.id===job.id))latestJobs.push(job);});removingProjects.delete(path);hiddenProjects.delete(path);rememberedProjects.add(path);lastWorkspaceData={...lastWorkspaceData,hidden:[...hiddenProjects],workspaces:[...lastWorkspaceData.workspaces,{id:path,name:projectName(path)}]};lastJobsSignature='';renderTaskList(latestJobs);cacheDeletionState();mutationError(`Removal not confirmed. Project restored. ${error.message||''}`);}
     };document.body.append(dialog);dialog.showModal();
   }
@@ -1301,8 +1504,12 @@
       onPush:()=>openPushDialog(workspace),
       onPrepare:()=>{
         newConversation(workspace);setProvider('codex');
+        if(promptInput.value||window.workspaceFeatures.draftItems().length){
+          mutationError('Your draft is still here. Send it or clear it before preparing a commit.');
+          return;
+        }
         promptInput.value='请检查这个项目的 Git 状态，排除密钥、环境文件、依赖、缓存和不适合提交的大文件。检查已有改动并运行相关测试；没有阻碍时，仅暂存确认属于本次任务的文件并创建本地 commit。不要 push，也不要修改 GitHub 仓库。';
-        resizeComposer();updateSendState();promptInput.focus();
+        persistComposerDrafts();resizeComposer();updateSendState();promptInput.focus();
       }
     });
   }
@@ -1394,7 +1601,7 @@
     renderTaskList(jobs);
     const immediate=jobs.find(job=>job.id===selectedJobId);
     if(selectedJobId&&!immediate&&!isSubmitting()&&!pendingSubmissions.has(selectedJobId)){
-      newConversation('general',false,true);
+      newConversation('general',true);
     }
     if(immediate&&!immediate.cachedSummary)window.renderMessages(immediate);
     else if(!selectedJobId){document.querySelector('#messages').innerHTML='<div class="welcome"><h3>What would you like to do?</h3><p>Ask a question here, or open a project from the sidebar.</p></div>';}
@@ -1415,7 +1622,7 @@
     updateSendState();
     const workspaceSelect = document.querySelector("#workspace");
     if (workspaceSelect && !workspaceSelect.dataset.loaded) {
-      const previous = selectedJob?.workspace || 'general';
+      const previous = selectedJob?.workspace || (activeDraftKey.startsWith('new:')?activeDraftKey.slice(4):'general');
       workspaceSelect.replaceChildren(new Option('General','general'),...(workspaceData.workspaces || []).map((item) => new Option(item.name, item.id)));
       if(![...workspaceSelect.options].some(option=>option.value===previous))workspaceSelect.add(new Option(projectName(previous),previous));
       if ([...workspaceSelect.options].some((option) => option.value === previous)) workspaceSelect.value = previous;
@@ -1464,7 +1671,6 @@
   let lastPollStarted=0,workspaceRefreshedAt=0;
   let lastWorkspaceData={workspaces:[],hidden:[],settings:{}};
   let snapshotSignature='';
-  const cacheScope=()=>{let hash=2166136261;for(const char of localStorage.getItem('control_token')||'')hash=Math.imul(hash^char.charCodeAt(0),16777619);return hash>>>0;};
   function saveWorkspaceSnapshot(jobs,workspaces) {
     const signature=JSON.stringify([selectedJobId,workspaces,jobs.map(job=>[job.id,job.title,job.updated_at,job.state,job.turns?.length])]);
     if(signature===snapshotSignature)return;snapshotSignature=signature;
@@ -1482,7 +1688,10 @@
       latestJobs=visibleJobs(saved.jobs||[]);lastWorkspaceData=saved.workspaces||lastWorkspaceData;
       hiddenProjects=new Set(lastWorkspaceData.hidden||[]);projectSettings=lastWorkspaceData.settings||{};
       (lastWorkspaceData.workspaces||[]).forEach(item=>rememberedProjects.add(item.id));
-      if(!selectedJobId)selectedJobId=saved.selectedJobId||'';
+      if(!initialLocation&&!selectedJobId&&saved.selectedJobId&&!saved.selectedJobId.startsWith('pending-')){
+        selectedJobId=saved.selectedJobId;
+        activeDraftKey=selectedJobId;
+      }
       const selected=latestJobs.find(job=>job.id===selectedJobId);
       renderTaskList(latestJobs);
       if(selected&&!selected.cachedSummary){selectWorkspace(selected.workspace);window.renderMessages(selected);}
@@ -1531,6 +1740,7 @@
   window.addEventListener('focus', resumeLiveUpdates);
   window.addEventListener('online', resumeLiveUpdates);
   restoreWorkspaceSnapshot();
+  initDrafts();
   poll();
   if(localStorage.getItem('control_token')) window.workspaceFeatures?.loadModels().catch(()=>{});
   setInterval(poll, 1200);

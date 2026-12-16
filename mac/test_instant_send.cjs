@@ -7,6 +7,7 @@ const response=new Promise(resolve=>finishRequest=resolve);
 const input={value:'Test instant message'},messages={dataset:{job:'chat'}};
 const submittingChats=new Set(),composerDrafts=new Map(),pendingSubmissions=new Map();
 const context=vm.createContext({
+  takeDraft(){input.value='';return {};},settleDraft(){},
   send:{disabled:false,dataset:{}},submittingChats,isSubmitting:()=>submittingChats.has(context.selectedJobId),pendingSubmissions,composerDrafts,activeDraftKey:'chat',persistComposerDrafts(){},conversationMutationEpoch:0,selectedJobId:'chat',
   latestJobs:[{id:'chat',title:'Chat',state:'succeeded',turns:[]}],messageKeys:new Map(),
   localStorage:{getItem:()=> 'test-token'},sessionStorage:{setItem(){},removeItem(){}},

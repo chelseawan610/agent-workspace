@@ -20,7 +20,7 @@ async function check(fail){
 }
 async function folder(){
   const select={value:'/old/child',options:[{value:'/old',textContent:'Old'},{value:'/old/child',textContent:'Child'}]};
-  const c=vm.createContext({pendingProjectSettings:new Map(),projectSettings:{'/old':{name:'Alias'}},conversationMutationEpoch:0,
+  const c=vm.createContext({remapProjectDrafts(){},pendingProjectSettings:new Map(),projectSettings:{'/old':{name:'Alias'}},conversationMutationEpoch:0,
     rememberedProjects:new Set(['/old','/old/child']),hiddenProjects:new Set(),expandedProjects:new Set(['/old']),
     latestJobs:[{id:'chat',workspace:'/old/child'}],lastJobsSignature:'',
     lastWorkspaceData:{workspaces:[{id:'/old',name:'Alias'}]},
