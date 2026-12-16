@@ -148,6 +148,12 @@ class LiveRun:
                 config['model'] = model
             if session_id:
                 config['threadId'] = session_id
+            if not session_id and getattr(self, 'resolve_project', None):
+                try:
+                    config['projectId'] = self.resolve_project(self)
+                except (OSError, ValueError):
+                    # The turn can still run and later be assigned by reconciliation.
+                    pass
             result = self.request('thread/resume' if session_id else 'thread/start', config)
             self.thread_id = result['thread']['id']
             if session_id and session_id != self.thread_id:

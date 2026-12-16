@@ -34,7 +34,7 @@
   function shortPath(path) { return path.replace(/^\/Users\/[^/]+\//,'~/'); }
   function openFolders({current, onChoose, selectOnly=false}) {
     const dialog=sheet(selectOnly?'Choose destination':'Open project','folder-sheet'), inner=dialog.querySelector('.sheet-inner');
-    const intro=document.createElement('p');intro.className='folder-intro';intro.textContent='Browse your Mac and open a folder as a project.';
+    const intro=document.createElement('p');intro.className='folder-intro';intro.textContent='Projects you open here also appear in Codex on your Mac.';
     const search=document.createElement('div'); search.className='sheet-search'; search.innerHTML='<input type="search" aria-label="Find folder" placeholder="Filter folders here">';
     const locations=document.createElement('div'); locations.className='folder-locations'; locations.hidden=true;
     const navigation=document.createElement('div'); navigation.className='folder-navigation'; navigation.hidden=true;
@@ -91,7 +91,7 @@
     navigation.querySelector('.folder-hidden-toggle').onclick=()=>{showHidden=!showHidden;const button=navigation.querySelector('.folder-hidden-toggle');button.setAttribute('aria-pressed',String(showHidden));button.textContent=showHidden?'Hide hidden':'Show hidden';browse(listing?.path||current);};
     navigation.querySelector('.folder-new').onclick=()=>{create.hidden=!create.hidden;if(!create.hidden)create.querySelector('input').focus();};
     create.querySelector('[type=button]').onclick=()=>{create.hidden=true;};
-    create.onsubmit=async(event)=>{event.preventDefault();const button=create.querySelector('[type=submit]');button.disabled=true;try{const data=await api('/api/folders/create',{method:'POST',body:JSON.stringify({parent:listing.path,name:create.querySelector('input').value.trim()})});create.querySelector('input').value='';await browse(data.path);}catch(error){errorIn(dialog,error);}finally{button.disabled=false;}};
+    create.onsubmit=async(event)=>{event.preventDefault();const button=create.querySelector('[type=submit]');button.disabled=true;try{const data=await api('/api/folders/create',{method:'POST',body:JSON.stringify({parent:listing.path,name:create.querySelector('input').value.trim()})});create.querySelector('input').value='';await browse(data.path);if(!selectOnly&&listing?.path===data.path&&dialog.open)await choose(data.path);}catch(error){errorIn(dialog,error);}finally{button.disabled=false;}};
     footer.querySelector('button').onclick=()=>listing&&choose(listing.path);
     draw();dialog.showModal();browse(current);
   }

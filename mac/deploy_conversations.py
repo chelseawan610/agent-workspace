@@ -41,7 +41,7 @@ def main():
     shutil.copy2(source / "desktop_features.py", runtime / "desktop_features.py")
     shutil.copy2(source / "claude_provider.py", runtime / "claude_provider.py")
     shutil.copy2(source / "codex_live.py", runtime / "codex_live.py")
-    for filename in ('mac_history.py', 'git_actions.py', 'github_actions.py', 'codex_project_policy.md'):
+    for filename in ('mac_history.py', 'desktop_sync.py', 'git_actions.py', 'github_actions.py', 'codex_project_policy.md'):
         if (runtime / filename).exists():
             shutil.copy2(runtime / filename, backup / filename)
         shutil.copy2(source / filename, runtime / filename)

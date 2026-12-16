@@ -6,7 +6,6 @@ import subprocess
 import threading
 import uuid
 import time
-import mac_history as mac
 import shutil
 import sqlite3
 import copy
@@ -25,6 +24,8 @@ import claude_provider
 import git_actions
 import github_actions
 from codex_live import LiveRun
+from desktop_sync import DesktopProjects
+import mac_history as mac
 
 ROOT = Path(__file__).resolve().parent
 REPO = Path(os.environ.get("AGENT_REPO", "/Users/chelsea/Desktop/cs336/agent-demo"))
@@ -42,6 +43,8 @@ JOB_CONDITION = threading.Condition(JOB_LOCK)
 ACTIVE_RUNS = {}
 CODEX_LIVE = True
 LIBRARY = mac.Library(CODEX_BIN)
+DESKTOP_PROJECTS = DesktopProjects(LIBRARY)
+DESKTOP_WAKE = threading.Event()
 DB_PATH = Path(os.environ.get("CONTROL_DB", str(Path.home() / "agent-control-plane-runtime" / "jobs.sqlite3")))
 
 
@@ -266,7 +269,34 @@ def register_workspace(value: str) -> dict:
     with JOB_LOCK, sqlite3.connect(DB_PATH) as db:
         db.execute("INSERT OR IGNORE INTO workspaces (path) VALUES (?)", (str(path),))
         db.execute("DELETE FROM hidden_workspaces WHERE path = ?", (str(path),))
+    DESKTOP_WAKE.set()
     return {"id": str(path), "name": path.name or str(path), "writable": writable, "git": (path / ".git").exists()}
+
+
+def desktop_snapshot():
+    with JOB_LOCK:
+        hidden = set(hidden_workspaces())
+        projects = {str(path):set() for path in registered_workspaces() if str(path) not in hidden}
+        for job in JOBS.values():
+            path = job.get('workspace') or ''
+            if not path.startswith('/') or path in hidden or job.get('mac_thread'):
+                continue
+            projects.setdefault(path, set()).update(mac.linked_ids(job))
+        return projects
+
+
+def sync_desktop_projects():
+    failed = False
+    while True:
+        DESKTOP_WAKE.wait(60 if failed else None)
+        DESKTOP_WAKE.clear()
+        was_failed = failed
+        try:
+            failed = bool(DESKTOP_PROJECTS.reconcile(desktop_snapshot()))
+        except (OSError, ValueError):
+            failed = True
+        if failed and not was_failed:
+            print('Desktop project registration unavailable. Retrying in the background.', file=sys.stderr, flush=True)
 
 
 def resolve_workspace(value: str) -> Path:
@@ -736,6 +766,8 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
                 live = LiveRun(CODEX_BIN, workdir, emit)
                 if not general:
                     live.developer_instructions = (ROOT / 'codex_project_policy.md').read_text()
+                    if not session and sys.platform == 'darwin':
+                        live.resolve_project = lambda client: DESKTOP_PROJECTS.project_for(client, str(workdir))
                 resolved = model_options(CODEX_BIN, model, effort, bool(options[2]))
                 actual_model = resolved[resolved.index('--model')+1] if '--model' in resolved else ''
                 actual_effort = next((json.loads(v.split('=',1)[1]) for v in resolved if v.startswith('model_reasoning_effort=')), '')
@@ -794,6 +826,8 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
                 if JOBS.get(job_id) is job:
                     persist(job_id)
                 JOB_CONDITION.notify_all()
+            if not general and provider == 'codex' and not job.get('mac_thread'):
+                DESKTOP_WAKE.set()
 
     threading.Thread(target=worker, daemon=True).start()
     return job_id
@@ -1126,14 +1160,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": str(exc)}, 400)
         elif self.path == "/api/workspaces/create":
             length = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(length) or b"{}")
-            name = str(body.get("name", "")).strip()
-            if not name or "/" in name or name.startswith("."):
-                self.send_json({"error": "invalid folder name"}, 400)
-                return
-            root = Path.home() / "Desktop" / name
-            root.mkdir(parents=False, exist_ok=False)
-            self.send_json({"workspace": str(root)}, 201)
+            try:
+                if not 0 < length <= 8192:
+                    raise ValueError('Invalid project request.')
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict):
+                    raise ValueError('Invalid project request.')
+                workspace = register_workspace(create_folder(str(Path.home() / 'Desktop'), body.get('name')))
+                self.send_json({'workspace':workspace['id']}, 201)
+            except (ValueError, OSError) as exc:
+                self.send_json({'error':str(exc)}, 400)
         else:
             self.send_json({"error": "not found"}, 404)
 
@@ -1193,5 +1229,8 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     db_init()
+    if sys.platform == 'darwin':
+        DESKTOP_WAKE.set()
+        threading.Thread(target=sync_desktop_projects, daemon=True).start()
     print(f"Control plane: http://{HOST}:{PORT}")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
