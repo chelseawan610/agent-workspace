@@ -28,3 +28,12 @@ assert.equal(state(job,true).label,'Send');assert.equal(state(job,true).showStop
 const pending={state:'queued',turns:[{id:'pending',state:'queued',local_pending:true}]};
 assert.equal(state(pending).sendDisabled,true,'Unacknowledged requests cannot be cancelled by an invented ID');
 console.log('Composer state matrix passed: idle, draft, running, startup, upload, sending, stopping, stopped, unsupported guidance.');
+const desktop={state:'mac_busy',turns:[{state:'mac_busy'}]};
+assert.equal(state(desktop,true).label,'Queue');
+assert.equal(state(desktop,true).showStop,false);
+desktop.turns.push({state:'queued',desktop_message_id:'phone'});
+assert.equal(state(desktop).label,'Cancel');
+desktop.turns.at(-1).state='running';
+assert.equal(state(desktop).sendDisabled,true);
+assert.equal(state(desktop,true).showSteer,false);
+assert.equal(state(desktop,true).showStop,false);

@@ -94,14 +94,20 @@ class MacTests(unittest.TestCase):
             self.assertEqual(len(app.JOBS[job['id']]['turns']),1)
             self.assertEqual(len(mac.merge(app.JOBS[job['id']],turns)),2)
 
-    def test_busy_and_missing_mac_are_read_only(self):
+    def test_busy_accepts_queue_but_unknown_and_missing_are_read_only(self):
         j=app.mac_action(dict(action='add',key='desktop-1'))['job']
-        for state in ['mac_busy','mac_unavailable']:
-            result = app.mobile_jobs(j['id'])[0]
-            self.assertEqual(result['state'],state)
+        result = app.mobile_jobs(j['id'])[0]
+        self.assertEqual(result['state'],'mac_busy')
+        self.assertNotIn('mac_notice',result)
+        self.assertEqual(app.verify_idle('desktop-1',allow_queue=True),'queue')
+        with patch.object(mac,'status',return_value='unknown'):
+            self.assertIn('mac_notice',app.mobile_jobs(j['id'])[0])
             with self.assertRaises(app.ConversationBusy):
                 app.start_provider('codex','wait',str(self.root),j['id'])
-            self.lib.threads.clear()
+        self.lib.threads.clear()
+        self.assertEqual(app.mobile_jobs(j['id'])[0]['state'],'mac_unavailable')
+        with self.assertRaises(app.ConversationBusy):
+            app.start_provider('codex','wait',str(self.root),j['id'])
 
     def test_project_sync_hidden_delete_and_private(self):
         def mode(value):

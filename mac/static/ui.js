@@ -497,7 +497,7 @@
     return `<div class="message-edit" data-message-key="${escapeHtml(turn.id)}:edit">${editButton(turn)}</div>`;
   }
   function stoppedNotice(turn,job){
-    const text=turn.started_at?'Stopped. Existing changes are kept.':'Cancelled before starting. This message was not executed.';
+    const text=turn.started_at?'Stopped':'Cancelled';
     const edit=turn.id&&turn.prompt&&!job.mac_notice?editButton(turn):'';
     return `<div class="stopped-notice" data-message-key="${escapeHtml(turn.id)}:stopped"><span role="status">${text}</span>${edit}</div>`;
   }
@@ -509,7 +509,7 @@
     if(turn&&!job.mac_notice&&!turn.local_pending)beginEdit(turn);
   });
   function pendingBubble(turn) {
-    return `<div class="pending-reply" role="status" data-message-key="${escapeHtml(messageKey(turn))}:pending">${turn.state==='failed'?'<span class="pending-failed">Not confirmed sent. Check the connection before retrying.</span>':'<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Sending…</span>'}</div>`;
+    return `<div class="pending-reply" role="status" data-message-key="${escapeHtml(messageKey(turn))}:pending">${turn.state==='failed'?'<span class="pending-failed">Unconfirmed</span>':'<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Sending…</span>'}</div>`;
   }
   function showOutgoing(job, turn) {
     // This fast path only inserts the new bubble; it never reparses previous replies.
@@ -567,20 +567,22 @@
   function failureMessage(turn,items) {
     const raw=String(turn.output||'').split('\n').filter(line=>{try{JSON.parse(line);return false;}catch{return Boolean(line.trim());}}).slice(-3).join(' ');
     const error=turn.error?.message||items.filter(item=>item.type==='error').at(-1)?.message||raw;
-    if(/NoneType.*str|unsupported operand type/.test(error))return 'The web connector stopped while reading tool output. This parsing bug has been fixed. Send a follow-up to continue; existing file changes may already be present.';
-    if(/\b429\b|rate.?limit|too many requests/i.test(error))return 'The model service returned a rate limit (429). Try again later or choose another model.';
-    if(/\b401\b|unauthorized|authentication/i.test(error))return 'The agent could not authenticate with its model service. Check the agent login on your Mac.';
-    if(/timed out after 15 minutes/i.test(error))return 'This earlier run was stopped by the former 15-minute execution limit. Its progress is saved; send a follow-up to continue.';
-    if(/Service restarted|service restarted/i.test(error))return 'The Mac service restarted during this reply. Progress is saved; send a follow-up to continue.';
-    return error?`This run failed: ${String(error).slice(0,300)}`:'This run failed. Expand Failed above for details.';
+    if(turn.error?.kind==='delivery')return 'Unconfirmed';
+    if(/already has an active writer/i.test(error))return 'Not sent';
+    if(/NoneType.*str|unsupported operand type/.test(error))return 'Connector error';
+    if(/\b429\b|rate.?limit|too many requests/i.test(error))return 'Rate limited';
+    if(/\b401\b|unauthorized|authentication/i.test(error))return 'Sign-in required';
+    if(/timed out/i.test(error))return 'Timed out';
+    if(/service restarted/i.test(error))return 'Interrupted';
+    return 'Failed';
   }
   function stepForTurn(turn) {
-    if (turn.state==='mac_busy') return 'Running on Mac';
+    if (turn.state==='mac_busy'||(turn.desktop_message_id&&turn.state==='running')) return 'On Mac';
     if (turn.stop_requested && turn.state === 'running') return 'Stopping…';
     if (turn.state === 'stopped') return 'Stopped';
-    if (turn.state === "queued") return "Waiting to start";
+    if (turn.state === "queued") return turn.desktop_message_id?'Queued on Mac':'Queued';
     if (turn.state === "succeeded") return "Completed";
-    if (turn.state === "failed") return "Failed";
+    if (turn.state === "failed") return failureMessage(turn,parsedItems(turn));
     const items = parsedItems(turn);
     const active = items.findLast((item) => ["in_progress", "running"].includes(item.status));
     if (active) return `Running ${toolName(active)}`;
@@ -610,12 +612,8 @@
       const uncertain = active && (activitySyncPending || disconnected || document.hidden);
       const observed = lastSuccessfulPoll ? lastSuccessfulPoll + serverClockOffset : started;
       node.querySelector(".activity-clock").textContent = Number.isFinite(started) && (active || Number.isFinite(finished)) ? duration((active ? (uncertain ? observed : now) : finished) - started) : "";
-      const info = node.querySelector(".activity-info");
       if (!active) return;
-      node.querySelector(".activity-label").textContent = activitySyncPending ? "Syncing…" : disconnected ? "Connection interrupted" : node.dataset.step;
-      const last = Date.parse(node.dataset.lastOutput || node.dataset.started);
-      const silent = Number.isFinite(last) ? Math.max(0, now - last) : 0;
-      info.textContent = activitySyncPending ? "Checking the latest task status on your Mac…" : disconnected ? "Live updates are unavailable. The task may still be running on your Mac; reconnecting automatically." : silent > 20000 ? `No new output for ${duration(silent)}. The process is still running; remaining time is unknown.` : "Live activity · elapsed time, not a countdown. Remaining time is not available.";
+      node.querySelector(".activity-label").textContent = activitySyncPending ? "Syncing…" : disconnected ? "Reconnecting…" : node.dataset.step;
     });
   }
   setInterval(updateActivityClocks, 1000);
@@ -655,8 +653,7 @@
       continue;
     }
     if (turn.state === 'queued') {
-      const waiting=turns.slice(0,turnIndex).some(t=>['queued','running'].includes(t.state));
-      parts.push(`<div class="queued-message" role="status" data-message-key="${escapeHtml(turn.id)}:queued"><i></i>${waiting?'Queued · starts after the previous reply':'Queued · preparing your agent'}</div>`);
+      parts.push(`<div class="queued-message" role="status" data-message-key="${escapeHtml(turn.id)}:queued"><i></i>${turn.cancelling?'Cancelling…':stepForTurn(turn)}</div>`);
       continue;
     }
     const items = parsedItems(turn);
@@ -664,7 +661,7 @@
     const active = ["running", "queued"].includes(state);
     const {final:lastReply} = window.chatPresentation.splitResponse(items,state);
     const key = `${turn.id || turnIndex}:activity`;
-    parts.push(`<article class="assistant-turn" data-message-key="${escapeHtml(turn.id||turnIndex)}:assistant" data-state="${escapeHtml(state)}"><header class="assistant-identity"><span class="assistant-avatar ${turn.provider==='claude'?'claude':'codex'}">${providerIcons[turn.provider]||providerIcons.codex||''}</span><span>${turn.provider==='claude'?'Claude':'Codex'}</span>${turn.model?`<span class="model-used" title="${escapeHtml(turn.model)}">${escapeHtml(turn.model)}${turn.effort?` · ${escapeHtml(turn.effort)}`:''}</span>`:''}</header>`);
+    const identity=`<article class="assistant-turn" data-message-key="${escapeHtml(turn.id||turnIndex)}:assistant" data-state="${escapeHtml(state)}"><header class="assistant-identity"><span class="assistant-avatar ${turn.provider==='claude'?'claude':'codex'}">${providerIcons[turn.provider]||providerIcons.codex||''}</span><span>${turn.provider==='claude'?'Claude':'Codex'}</span>${turn.model?`<span class="model-used" title="${escapeHtml(turn.model)}">${escapeHtml(turn.model)}${turn.effort?` · ${escapeHtml(turn.effort)}`:''}</span>`:''}</header>`;
     const tools = items.filter((item) => !["agent_message", "error"].includes(item.type));
     const activity = [];
     for (const [index, item] of items.entries()) {
@@ -680,22 +677,21 @@
       const body = toolDetails(item);
       activity.push(`<details class="bubble tool" data-key="${escapeHtml(key + ':' + (item.id || index))}"><summary><span>${escapeHtml(toolName(item))}</span><span class="tool-summary">${escapeHtml(description)}</span><span class="tool-status ${failed ? "failed" : ""}">${status}</span></summary><div class="tool-body">${body}</div></details>`);
     }
-    if (!items.length && turn.output && state === 'failed' && turn.provider !== "claude") activity.push(`<details class="bubble tool" data-key="${key}:raw"><summary>Run details</summary><div class="tool-body"><pre>${escapeHtml(turn.output)}</pre></div></details>`);
-    if (state === "failed" && items.length) {
-      const diagnostic = String(turn.output || "").split("\n").filter((line) => { try { JSON.parse(line); return false; } catch (_) { return line.trim(); } }).join("\n");
-      if (diagnostic) activity.push(`<details class="bubble tool" data-key="${key}:error"><summary>Error details</summary><div class="tool-body"><pre>${escapeHtml(diagnostic)}</pre></div></details>`);
+    if (state === 'failed') {
+      const diagnostic=turn.error?.message||String(turn.output||'').split('\n')
+        .filter(line=>{try{JSON.parse(line);return false;}catch{return line.trim();}}).join('\n');
+      if(diagnostic)activity.push(`<pre class="run-warning">${escapeHtml(diagnostic)}</pre>`);
     }
     const step = stepForTurn({...turn, state});
     const preferenceKey=`${job.id}:${key}:${active?'live':'done'}`;
-    const shouldOpen=activityPreferences.has(preferenceKey)?activityPreferences.get(preferenceKey):active||['failed','stopped','mac_busy'].includes(state);
-    if(state!=='stopped'||activity.length)parts.push(`<details class="activity" data-key="${key}" data-preference="${escapeHtml(preferenceKey)}" ${shouldOpen?'open':''} data-state="${escapeHtml(state)}" data-step="${escapeHtml(step)}" data-started="${escapeHtml(turn.started_at || '')}" data-finished="${escapeHtml(turn.finished_at || '')}" data-last-output="${escapeHtml(turn.last_output_at || '')}"><summary><i class="activity-mark"></i><span class="activity-label">${escapeHtml(step)}</span>${tools.length ? `<span class="activity-count">· ${tools.length} tool${tools.length === 1 ? '' : 's'}</span>` : ''}<span class="activity-clock"></span></summary><div class="activity-body"><p class="activity-info">${active ? "Waiting for updates…" : activity.length ? "Progress and tool details" : "Answered directly · no tools used."}</p>${activity.join('')}</div></details>`);
+    const shouldOpen=activityPreferences.has(preferenceKey)?activityPreferences.get(preferenceKey):active&&!turn.desktop_message_id;
+    // The header already shows On Mac. Skip empty desktop activity panels.
+    if(!activity.length&&!lastReply?.text&&(state==='mac_busy'||(active&&turn.desktop_message_id)))continue;
+    parts.push(identity);
+    if(state!=='stopped'||activity.length)parts.push(`<details class="activity" data-key="${key}" data-preference="${escapeHtml(preferenceKey)}" ${shouldOpen?'open':''} data-state="${escapeHtml(state)}" data-step="${escapeHtml(step)}" data-started="${escapeHtml(turn.started_at || '')}" data-finished="${escapeHtml(turn.finished_at || '')}" data-last-output="${escapeHtml(turn.last_output_at || '')}"><summary><i class="activity-mark"></i><span class="activity-label">${escapeHtml(step)}</span>${tools.length ? `<span class="activity-count">· ${tools.length} tool${tools.length === 1 ? '' : 's'}</span>` : ''}<span class="activity-clock"></span></summary><div class="activity-body"><p class="activity-info">${state==='failed'&&!activity.length?'No details':''}</p>${activity.join('')}</div></details>`);
     const reply = lastReply?.text || (!items.length && turn.provider === "claude" && state !== "failed" ? turn.output : "");
     if (reply) parts.push(`<div class="final-answer markdown">${markdown(reply)}</div>`);
     if(state==='stopped')parts.push(stoppedNotice(turn,job));
-    if (state === "failed") {
-      const warning = failureMessage(turn,items);
-      parts.push(`<p class="run-warning">${escapeHtml(warning)}</p>`);
-    }
     parts.push('</article>');
     }
     if(job.mac_notice)parts.push('<div class="mac-notice" data-message-key="mac-notice" role="status">'+escapeHtml(job.mac_notice)+(job.mac_folder?'<button type="button" data-open-mac>Open project</button>':'')+'</div>');
@@ -737,7 +733,7 @@
     const title = document.querySelector("#chatTitle");
     const meta = document.querySelector("#chatMeta");
     if (title) title.textContent = job.title || "Chat";
-    if (meta) { meta.textContent = labels[job.state] || job.state; meta.className = `meta state-tag ${job.state}`; }
+    if (meta) { meta.textContent = (job.state==='failed'||(job.state==='running'&&turns.some(t=>t.state==='running'&&t.desktop_message_id)))?currentStep(job):labels[job.state] || job.state; meta.className = `meta state-tag ${job.state}`; }
   };
   const send = document.querySelector("#send");
   const composerActions=document.createElement('div');composerActions.className='composer-actions';
@@ -775,7 +771,15 @@
     const busy=turns.some(t=>['running','queued'].includes(t.state))||['running','queued'].includes(job?.state);
     const running=turns.find(t=>t.state==='running');
     const stopping=Boolean(requestingStop||turns.some(t=>t.state==='running'&&t.stop_requested));
-    const stoppable=turns.some(t=>['running','queued'].includes(t.state)&&!t.local_pending);
+    const desktop=job?.state==='mac_busy'||turns.some(t=>t.desktop_message_id&&['running','queued'].includes(t.state));
+    const stoppable=turns.some(t=>(t.state==='queued'||(t.state==='running'&&!t.desktop_message_id))&&!t.local_pending);
+    if(desktop){
+      const cancel=stoppable&&!hasDraft;
+      return {busy:true,stopping,action:cancel?'stop':'send',label:cancel?'Cancel':'Queue',
+        sendDisabled:stopping||sending||(!cancel&&(uploading||!hasDraft)),
+        showSteer:false,showStop:stoppable&&hasDraft,stopDisabled:stopping||sending,
+        steerDisabled:true,steerTitle:'',desktop:true};
+    }
     return {busy,stopping,action:busy&&!hasDraft?'stop':'send',
       label:stopping?'Stopping…':sending?'Sending…':busy?hasDraft?'Queue':'Stop':'Send',
       sendDisabled:stopping||sending||(busy&&!hasDraft?!stoppable:uploading||!hasDraft),
@@ -788,30 +792,32 @@
     const uploading = Boolean(window.workspaceFeatures?.hasPendingImages());
     const hasDraft=Boolean(promptInput.value.trim()||window.workspaceFeatures?.attachmentRecords()?.length||uploading);
     const state=composerState(active,hasDraft,uploading,isSubmitting(),stopRequests.has(selectedJobId));
-    document.querySelector('#claude').disabled=Boolean(active?.mac_thread);
+    document.querySelector('#claude').disabled=Boolean(active?.mac_thread||state.desktop);
     if(active?.mac_notice){state.sendDisabled=true;state.label='View only';}
     const editing=!editBar.hidden;
     if(editing){
       state.showSteer=false;state.action='send';state.label='Send';
-      state.sendDisabled=state.busy||state.sendDisabled;
+      state.sendDisabled=(state.busy&&!state.desktop)||!hasDraft||state.sendDisabled;
+      if(state.desktop&&!active?.mac_notice)state.label='Queue';
     }
     document.querySelectorAll('[data-edit-message]').forEach(b=>{b.disabled=editing||isSubmitting();});
     if((selectedJobId&&!active)||active?.cachedSummary){state.sendDisabled=true;state.steerDisabled=true;state.steerTitle='Loading this conversation before sending guidance.';}
     send.disabled=state.sendDisabled;send.dataset.action=state.action;
     send.classList.toggle('is-stop',state.action==='stop');
-    const content=state.action==='stop'&&!state.stopping&&!isSubmitting()?stopIcon:state.label;
+    const content=!state.desktop&&state.action==='stop'&&!state.stopping&&!isSubmitting()?stopIcon:state.label;
     if(send.dataset.visual!==content){send.innerHTML=content;send.dataset.visual=content;}
-    send.setAttribute('aria-label',state.action==='stop'?'Stop reply and queued messages':state.label);
+    send.setAttribute('aria-label',state.action==='stop'&&!state.desktop?'Stop reply and queued messages':state.label);
     send.title=state.action==='stop'?'Stop current reply and cancel queued messages':state.busy?'Queue after this reply, using the selected model':'Send message';
     steer.hidden=!state.showSteer;steer.disabled=state.steerDisabled;steer.title=state.steerTitle;
     stopButton.hidden=!state.showStop;stopButton.disabled=state.stopDisabled;
-    stopButton.title='Stop current reply and cancel queued messages';stopButton.setAttribute('aria-label',stopButton.title);
+    if(state.desktop)send.title=state.label;
+    stopButton.title=state.desktop?'Cancel queued messages':'Stop current reply and cancel queued messages';stopButton.setAttribute('aria-label',stopButton.title);
   }
   promptInput.addEventListener('input',updateSendState);
   document.addEventListener('attachments-changed', updateSendState);
   async function stopCurrentRun(){
     const job=latestJobs.find(item=>item.id===selectedJobId);
-    const turnIds=(job?.turns||[]).filter(t=>['running','queued'].includes(t.state)&&!t.local_pending).map(t=>t.id);
+    const turnIds=(job?.turns||[]).filter(t=>(t.state==='queued'||(t.state==='running'&&!t.desktop_message_id))&&!t.local_pending).map(t=>t.id);
     if(!turnIds.length||isSubmitting(job.id)||stopRequests.has(job.id))return;
     stopRequests.add(job.id);conversationMutationEpoch++;sendError.hidden=true;updateSendState();
     try{
@@ -827,7 +833,7 @@
         }
         renderTaskList(latestJobs);
       }
-    }catch(error){if(selectedJobId===job.id){sendError.textContent=`Stop not confirmed: ${error.message} Refresh the connection and check the run before retrying.`;sendError.hidden=false;}}
+    }catch(error){if(selectedJobId===job.id){sendError.textContent='Stop unconfirmed';sendError.hidden=false;}}
     finally{stopRequests.delete(job.id);updateSendState();void poll().catch(()=>{});}
   }
   stopButton.onclick=stopCurrentRun;
@@ -856,7 +862,7 @@
     }catch(error){
       settleDraft(outgoing,job.id,job.id,false);
       pendingGuidance.delete(job.id);
-      if(selectedJobId===job.id){sendError.textContent=`Guidance not confirmed: ${error.message}. Check the chat before retrying.`;sendError.hidden=false;
+      if(selectedJobId===job.id){sendError.textContent='Guidance unconfirmed';sendError.hidden=false;
         lastMessageSignature='';window.renderMessages(latestJobs.find(item=>item.id===job.id));}
     }finally{submittingChats.delete(job.id);updateSendState();}
   };
@@ -873,7 +879,8 @@
     }
     if (send.disabled || isSubmitting()) return;
     if (!window.workspaceFeatures?.isAvailable()) { sendError.textContent='This agent is not installed on your Mac. Select Codex.'; sendError.hidden=false; return; }
-    const provider = document.querySelector("#claude")?.classList.contains("active") ? "claude" : "codex";
+    const claude=document.querySelector('#claude');
+    const provider = !claude?.disabled&&claude?.classList.contains("active") ? "claude" : "codex";
     const workspace = document.querySelector("#workspace")?.value;
     const conversationId = selectedJobId || null;
     const original = latestJobs.find(job=>job.id===conversationId);
@@ -916,7 +923,7 @@
       }
       void poll().catch(()=>{});
     } catch (error) {
-      if(selectedJobId===localId){sendError.textContent = `Could not send: ${error.message || error}`;sendError.hidden = false;}
+      if(selectedJobId===localId){sendError.textContent = 'Send unconfirmed';sendError.title=String(error.message||error);sendError.hidden = false;}
       if(pendingSubmissions.get(localId)===pendingSubmission){
         settleDraft(outgoing,localId,outgoing.key,false);
         pendingSubmission.turn.state='failed';
@@ -1350,7 +1357,7 @@
     const sorted = jobs.slice().sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
     const matches = (job) => `${job.title || job.prompt || ""} ${job.workspace || ""} ${projectName(job.workspace)} ${job.provider || ""}`.toLowerCase().includes(search);
     const taskHTML = (job, showProject) => {
-      const step = ["running", "queued"].includes(job.state) ? `<span>${escapeHtml(currentStep(job))}</span>` : "";
+      const step = job.state==="running" ? `<span>${escapeHtml(currentStep(job))}</span>` : "";
       const providerName = job.provider === "claude" ? "Claude" : job.provider === "codex" ? "Codex" : job.provider || "Agent";
       const badge = `<span class="provider-tag ${job.provider === "claude" ? "claude" : job.provider === "codex" ? "codex" : ""}">${providerIcons[job.provider] || ""}${escapeHtml(providerName)}</span>`;
       return `<div class="task-row ${job.id === selectedJobId ? "selected" : ""}"><button class="task" data-id="${escapeHtml(job.id)}"><i class="task-dot ${escapeHtml(job.state)}"></i><span><b class="chat-row-title">${job.unread?'<i class="chat-unread" aria-label="Unread"></i>':''}<span>${escapeHtml(job.title || `${job.provider || job.command} task`)}</span>${job.pinned_at?`<span class="chat-pin" aria-label="Pinned" title="Pinned in Recent">${chatPinIcon}</span>`:''}</b>${showProject ? `<span class="task-project" title="${escapeHtml(job.workspace || "")}">${escapeHtml(projectName(job.workspace))}</span>` : ""}<span class="task-detail">${badge}<span class="state-tag ${escapeHtml(job.state)}">${escapeHtml(labels[job.state] || job.state)}</span>${step}</span></span></button><button type="button" class="task-menu-button" data-actions="${escapeHtml(job.id)}" aria-label="Chat options: ${escapeHtml(job.title || 'Chat')}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></div>`;

@@ -491,3 +491,6 @@
 .edit-bar:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;line-height:1.4;color:#535750;border-bottom:1px solid #d9dbd4;margin:-5px 0 6px;padding:0 0 0 6px}
 .edit-bar button{color:#2358aa;flex:none}
 @media(pointer:coarse){.message-edit button,.edit-bar button{min-height:44px}}
+
+.messages .activity-info:empty{display:none}
+.messages pre.run-warning{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace;margin:6px 0}

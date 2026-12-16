@@ -23,7 +23,7 @@ from desktop_features import codex_models, model_options, browse_folders, create
 import claude_provider
 import git_actions
 import github_actions
-from codex_live import LiveRun
+from codex_live import LiveRun, ActiveWriter
 from desktop_sync import DesktopProjects
 import mac_history as mac
 
@@ -83,9 +83,11 @@ def db_init() -> None:
                 job["state"] = "failed"
                 job["output"] = (job.get("output", "") + "\nTask was interrupted when the control service restarted.").strip()
                 for turn in job['turns']:
-                    if turn.get('state') in {'queued', 'running'}:
+                    if active(turn) and not turn.get('desktop_message_id'):
                         turn.update(state='failed', can_steer=False, finished_at=timestamp(),
                                     output=(turn.get('output', '') + '\nService restarted. This message was not automatically retried. Send it again to continue.').strip())
+                if any(t.get('desktop_message_id') and active(t) for t in job['turns']):
+                    sync_job(job)
                 db.execute(
                     "UPDATE jobs SET payload = ? WHERE id = ?",
                     (json.dumps(job, ensure_ascii=False), job_id),
@@ -436,14 +438,17 @@ def suppress_reimport(db, job):
     db.executemany('INSERT OR IGNORE INTO mac_removed VALUES (?)', [(key,) for key in mac.linked_ids(job)])
 
 
-def verify_idle(key, fresh=False, resumed=None):
+def verify_idle(key, fresh=False, resumed=None, allow_queue=False):
     try:
         thread = LIBRARY.catalog(fresh).get(key)
     except (OSError, ValueError):
         raise ConversationBusy('Unable to confirm Mac activity. Please retry.') from None
     if not thread:
         raise ConversationBusy('This thread is no longer available on Mac. No message was sent.')
-    if mac.status(thread) != 'idle' or (resumed and (
+    state = mac.status(thread)
+    if state == 'busy' and allow_queue:
+        return 'queue'
+    if state != 'idle' or (resumed and (
             resumed.get('status', {}).get('type') == 'active' or
             any(t.get('status') == 'inProgress' for t in resumed.get('turns', [])))):
         raise ConversationBusy('Mac may still be working. Wait for it to finish before sending.')
@@ -555,23 +560,28 @@ def display_job(job, catalog=None, detail=True):
         result['updated_at'] = max(result.get('updated_at',''), mac.iso(thread['updatedAt']))
         state = mac.status(thread)
         if detail:
-            turns = mac.merge(result, LIBRARY.read(thread))
+            native = LIBRARY.read(thread)
+            if state == 'busy' and native and native[-1]['state']=='stopped' and not native[-1].get('finished_at'):
+                native = [*native[:-1], dict(native[-1], state='mac_busy')]
+            turns = mac.merge(result, native)
             result['turns'] = turns
             sync_job(result)
         if not active(result):
             if state != 'idle':
-                result.update(state='mac_busy', mac_notice='Running on Mac · View only' if state=='busy' else 'Checking Mac activity · View only')
-                if detail and turns[-1].get('id','').startswith('mac-'):
+                result.update(state='mac_busy')
+                if state != 'busy':
+                    result['mac_notice'] = 'Checking Mac…'
+                if detail and turns and turns[-1].get('id','').startswith('mac-'):
                     turns[-1] = {**turns[-1], 'state':'mac_busy'}
-            elif detail and result.get('mac_thread'):
+            if detail and result.get('mac_thread'):
                 try:
                     resolve_workspace(result['workspace'])
                 except ValueError:
-                    result['mac_notice'] = 'Open this project folder to enable replies.'
+                    result['mac_notice'] = 'Project closed'
                     result['mac_folder'] = result['workspace']
     except (ValueError, OSError):
         if not active(result):
-            result['mac_notice'] = 'Mac history unavailable · Refresh or check Codex on your Mac.'
+            result['mac_notice'] = 'History unavailable'
             if not result.get('turns') and detail:
                 result['state'] = 'mac_unavailable'
     return result
@@ -631,10 +641,111 @@ class ProcessRun:
         timer.start()
 
 
+def follow_desktop(job, turn, prompt=None, images=()):
+    """Hand off once. Recovery observes the same client ID, never resubmits."""
+    key = turn['session_id']
+    mid = turn['desktop_message_id']
+    since = datetime.fromisoformat(turn['created_at']).timestamp()
+
+    def save(**values):
+        with JOB_CONDITION:
+            if all(turn.get(k) == v for k,v in values.items()):
+                return
+            turn.update(values)
+            if not active(turn):
+                turn.update(finished_at=timestamp(), cancelling=False)
+            sync_job(job)
+            persist(job['id'])
+            JOB_CONDITION.notify_all()
+
+    missing = 0
+    failures = 0
+    check_owner = time.monotonic() + 15
+    while True:
+        try:
+            with LIBRARY.connection() as client:
+                if prompt is not None:
+                    payload = dict(threadId=key, clientUserMessageId=mid, input=LiveRun.inputs(prompt, images))
+                    prompt = None  # The request may succeed even if the response is lost.
+                    client.request('thread/queue/add', payload, timeout=12)
+                while True:
+                    queued = mac.queued_message(client, key, mid)
+                    if queued:
+                        missing = 0
+                        if turn.get('cancelling'):
+                            deleted = client.request('thread/queue/delete',
+                                dict(threadId=key, queuedSubmissionId=queued), timeout=8)
+                            if deleted['deleted']:
+                                save(state='stopped')
+                                return
+                            save(cancelling=False)
+                        elif time.monotonic() >= check_owner:
+                            # If the desktop quit before consuming the queue, resume
+                            # the same thread. Codex drains its own queue on resume.
+                            check_owner = time.monotonic() + 20
+                            thread = LIBRARY.catalog(True).get(key)
+                            if thread and mac.status(thread) == 'idle':
+                                try:
+                                    client.request('thread/resume', dict(threadId=key, excludeTurns=True))
+                                    check_owner = float('inf')
+                                except ValueError as exc:
+                                    if 'already has an active writer' not in str(exc):
+                                        raise
+                    else:
+                        native = mac.delivered_turn(client, key, mid, since)
+                        if native:
+                            missing = 0
+                            thread = LIBRARY.catalog().get(key)
+                            if not thread:
+                                raise ValueError('Mac history unavailable')
+                            save(**mac.delivery_result(native, thread), cancelling=False)
+                            if not active(turn):
+                                LIBRARY.expires = 0
+                                return
+                        else:
+                            # Queue removal and the first persisted item are not atomic.
+                            missing += 1
+                            if missing >= 15:
+                                save(state='failed', error={'kind':'delivery','message':'Delivery unconfirmed'})
+                                return
+                    failures = 0
+                    with JOB_CONDITION:
+                        if not (queued and turn.get('cancelling')):
+                            JOB_CONDITION.wait(timeout=1.5)
+        except (ValueError, OSError) as exc:
+            failures += 1
+            if failures >= 5 or prompt is not None:
+                save(state='failed', error={'kind':'delivery','message':str(exc)})
+                return
+            time.sleep(min(2**failures, 15))
+
+
+def hand_off(job, turn, key, prompt, images):
+    with JOB_CONDITION:
+        if turn.get('stop_requested'):
+            turn.update(state='stopped', finished_at=timestamp(), started_at=None)
+            sync_job(job)
+            persist(job['id'])
+            return
+        turn.update(state='queued', session_id=key, desktop_message_id=str(uuid.uuid4()),
+                    started_at=None, can_steer=False, model='', effort='')
+        sync_job(job)
+        persist(job['id'])
+    follow_desktop(job, turn, prompt, images)
+
+
+def resume_deliveries():
+    for job in list(JOBS.values()):
+        for turn in job.get('turns', []):
+            if active(turn) and turn.get('desktop_message_id'):
+                threading.Thread(target=follow_desktop, args=(job,turn), daemon=True).start()
+
+
 def stop_provider(conversation_id, turn_ids):
     if not isinstance(conversation_id, str) or not isinstance(turn_ids, list) or not turn_ids or len(turn_ids)>21 or any(not isinstance(i,str) for i in turn_ids):
         raise ValueError('Select the active messages to stop.')
     handles = []
+    cancelling = []
     with JOB_CONDITION:
         job = JOBS.get(conversation_id)
         if not job:
@@ -642,6 +753,11 @@ def stop_provider(conversation_id, turn_ids):
         # An old phone request must never stop a newer, unseen turn.
         for turn in job.get('turns', []):
             if turn['id'] not in turn_ids or turn['state'] not in {'queued','running'}:
+                continue
+            if turn.get('desktop_message_id'):
+                if turn['state'] == 'queued':
+                    turn['cancelling'] = True
+                    cancelling.append(turn)
                 continue
             turn.update(stop_requested=True, can_steer=False)
             if turn['state'] == 'queued':
@@ -653,6 +769,10 @@ def stop_provider(conversation_id, turn_ids):
         JOB_CONDITION.notify_all()
     for handle in handles:
         handle.interrupt()
+    if cancelling:
+        with JOB_CONDITION:
+            if not JOB_CONDITION.wait_for(lambda:all(not t.get('cancelling') for t in cancelling), timeout=15):
+                raise ValueError('Cancellation pending')
     with JOB_LOCK:
         return copy.deepcopy(job)
 
@@ -677,7 +797,7 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
             key = mac.current_id(existing)
             check = key and not active(existing)
         if check:
-            verify_idle(key, fresh=True)
+            verify_idle(key, fresh=True, allow_queue=provider=='codex')
     with JOB_LOCK:
         if not general and private(str(workdir), workspace_settings()):
             raise ValueError('This project is Mac only. Change Project sync first.')
@@ -739,12 +859,14 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
                 update(state="running", started_at=timestamp())
             session = mac.current_id({'turns':history, 'mac_thread':job.get('mac_thread')})
             if provider == 'codex' and session and CODEX_LIVE:
-                verify_idle(session)
                 history = [{'provider':'codex', 'session_id':session}]
             command, input_text = execution_request(provider, workdir, history, execution_prompt, *options)
             if general:
                 input_text = 'This is General chat, not a project task. Answer conversationally. You may read user-attached files to answer the request. Do not inspect other local files or modify files unless explicitly requested.\n\n' + input_text
             if provider == 'codex' and CODEX_LIVE:
+                if session and verify_idle(session, allow_queue=True) == 'queue':
+                    hand_off(job, turn, session, input_text, options[2])
+                    return
                 def emit(event):
                     with JOB_LOCK:
                         if event.get('type') == 'thread.started':
@@ -778,9 +900,13 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
                         live.stop_requested.set()
                 if session:
                     live.verify_resume = lambda thread: verify_idle(session, resumed=thread)
-                live.run(input_text, actual_model, actual_effort, options[2],
-                         previous.get('session_id') if previous.get('provider') == 'codex' else None,
-                         on_ready=lambda:update(can_steer=True, mac_turn_id=getattr(live, 'turn_id', None)))
+                try:
+                    live.run(input_text, actual_model, actual_effort, options[2],
+                             previous.get('session_id') if previous.get('provider') == 'codex' else None,
+                             on_ready=lambda:update(can_steer=True, mac_turn_id=getattr(live, 'turn_id', None)))
+                except ActiveWriter:
+                    hand_off(job, turn, session, input_text, options[2])
+                    return
                 update(state='succeeded', returncode=0, can_steer=False)
                 return
             stream = claude_provider.Stream() if provider == 'claude' else None
@@ -1229,6 +1355,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     db_init()
+    resume_deliveries()
     if sys.platform == 'darwin':
         DESKTOP_WAKE.set()
         threading.Thread(target=sync_desktop_projects, daemon=True).start()

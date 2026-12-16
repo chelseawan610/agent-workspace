@@ -10,6 +10,10 @@ import subprocess
 import threading
 
 
+class ActiveWriter(ValueError):
+    """Only raised when Codex rejects resume *before* turn/start."""
+
+
 class LiveRun:
     def __init__(self, binary, cwd, emit):
         self.binary, self.cwd, self.emit = binary, cwd, emit
@@ -154,7 +158,12 @@ class LiveRun:
                 except (OSError, ValueError):
                     # The turn can still run and later be assigned by reconciliation.
                     pass
-            result = self.request('thread/resume' if session_id else 'thread/start', config)
+            try:
+                result = self.request('thread/resume' if session_id else 'thread/start', config)
+            except ValueError as exc:
+                if session_id and str(exc) == f'thread {session_id} already has an active writer':
+                    raise ActiveWriter(str(exc)) from exc
+                raise
             self.thread_id = result['thread']['id']
             if session_id and session_id != self.thread_id:
                 raise ValueError('Codex returned a different conversation. No message was sent.')

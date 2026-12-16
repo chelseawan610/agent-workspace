@@ -88,9 +88,11 @@ def status(thread):
 def transcript(thread):
     turns = []
     for turn in thread.get('turns', []):
-        prompts, messages = [], []
+        prompts, messages, client_ids = [], [], []
         for item in turn.get('items', []):
             if item['type'] == 'userMessage':
+                if item.get('clientId'):
+                    client_ids.append(item['clientId'])
                 for part in item.get('content', []):
                     if part['type'] == 'text':
                         prompts.append(part['text'])
@@ -107,7 +109,7 @@ def transcript(thread):
                 turns[-1]['followup'] = messages[-1]
             continue
         state = {'completed':'succeeded', 'failed':'failed', 'interrupted':'stopped'}.get(turn['status'], 'mac_busy')
-        turns.append(dict(id='mac-'+turn['id'], mac_turn_id=turn['id'], session_id=thread['id'],
+        turns.append(dict(id='mac-'+turn['id'], client_ids=client_ids, mac_turn_id=turn['id'], session_id=thread['id'],
                           prompt='\n'.join(prompts) or '[Continued on Mac]', provider='codex',
                           output='\n'.join(messages), state=state,
                           created_at=iso(turn.get('startedAt') or thread['createdAt']),
@@ -194,13 +196,63 @@ def merge(job, native):
         match = next((i for i in range(pos, len(local))
                       if local[i].get('session_id') == session and
                       (local[i].get('mac_turn_id') == remote['mac_turn_id'] or
-                       (not local[i].get('mac_turn_id') and local[i].get('prompt') and
+                       local[i].get('desktop_message_id') in remote.get('client_ids', []) or
+                       (not local[i].get('desktop_message_id') and not local[i].get('mac_turn_id') and local[i].get('prompt') and
                         local[i]['prompt'].strip() in remote['prompt']))), None)
         if match is None:
             combined.append(remote)
         else:
             combined.extend(local[pos:match+1])
+            # A late desktop reply can resolve an earlier unconfirmed delivery.
+            if (local[match].get('error') or {}).get('kind') == 'delivery':
+                combined[-1] = {**local[match], **{k:remote[k] for k in
+                    ('state','output','started_at','finished_at','mac_turn_id')}}
+                combined[-1].pop('error', None)
             if remote.get('followup'):
-                combined[-1] = {**local[match], 'output':(local[match].get('output') or '')+'\n'+remote['followup']}
+                combined[-1] = {**combined[-1], 'output':(combined[-1].get('output') or '')+'\n'+remote['followup']}
             pos = match+1
     return combined + local[pos:]
+
+
+def queued_message(client, key, message_id):
+    cursor = None
+    while True:
+        page = client.request('thread/queue/list', {'threadId':key, 'cursor':cursor}, timeout=8)
+        for row in page['data']:
+            if row.get('clientUserMessageId') == message_id:
+                return row['id']
+        cursor = page.get('nextCursor')
+        if not cursor:
+            return None
+
+
+def delivered_turn(client, key, message_id, since):
+    """Correlate by Codex's client ID, even when identical prompts were sent."""
+    cursor = None
+    while True:
+        page = client.request('thread/turns/list', {'threadId':key, 'itemsView':'full',
+            'limit':6, 'cursor':cursor, 'sortDirection':'desc'}, timeout=15)
+        for turn in page['data']:
+            if any(item.get('clientId') == message_id for item in turn.get('items', [])
+                   if item['type'] == 'userMessage'):
+                return turn
+            if (turn.get('startedAt') or since) < since - 2:
+                return None
+        cursor = page.get('nextCursor')
+        if not cursor:
+            return None
+
+
+def delivery_result(native, thread):
+    # A second app-server calls a still-running remote turn "interrupted"
+    # until the owner persists a terminal event. Never release the next job early.
+    state = native['status']
+    if state == 'interrupted' and not native.get('completedAt') and status(thread) != 'idle':
+        state = 'inProgress'
+    item = transcript({'id':thread['id'], 'createdAt':thread['createdAt'],
+                       'turns':[dict(native, status=state)]})[0]
+    values = dict(mac_turn_id=native['id'], output=item['output'], started_at=item['started_at'],
+                  state='running' if item['state']=='mac_busy' else item['state'])
+    if state == 'failed':
+        values['error'] = {'kind':'execution', 'message':(native.get('error') or {}).get('message') or 'Codex failed'}
+    return values
