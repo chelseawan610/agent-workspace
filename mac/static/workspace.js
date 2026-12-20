@@ -239,7 +239,12 @@
   let provider='codex', capabilities=null, modelRequest=null;
   let preferences={}; try{preferences=JSON.parse(localStorage.getItem('agent_model_preferences')||'{}');}catch(_){}
   if(!preferences||typeof preferences!=='object'||Array.isArray(preferences))preferences={};
-  const settings=()=>preferences[provider]||{model:'',effort:''};
+  const settings=()=>provider==='claude'?{model:preferences.claude?.model||'sonnet',effort:''}:preferences.codex||{model:'',effort:''};
+  function chooseModel(config){
+    preferences[provider]=config;
+    localStorage.setItem('agent_model_preferences',JSON.stringify(preferences));
+    syncModel();document.dispatchEvent(new Event('model-changed'));
+  }
   const modelButton=document.createElement('button');modelButton.id='modelPicker';modelButton.type='button';modelButton.setAttribute('aria-haspopup','dialog');modelButton.setAttribute('aria-expanded','false');
   document.querySelector('.composer-foot').prepend(modelButton);
   function syncModel(){const config=settings();const entry=capabilities?.[provider]?.models?.find(item=>item.id===config.model);const label=entry?.name||config.model||'Mac default';modelButton.innerHTML=`<span class="model-caption">${escape(label)}</span><svg class="model-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 14 6-6 6 6"/></svg>`;modelButton.title=config.effort?`${label} · ${config.effort}`:label;modelButton.setAttribute('aria-label',`Choose model: ${label}`);}
@@ -252,15 +257,34 @@
     if(document.querySelector('.claude-setup'))return false;
     const dialog=sheet('Set up Claude','claude-setup'),inner=dialog.querySelector('.sheet-inner');
     const body=document.createElement('div');body.className='claude-setup-body';
-    body.innerHTML='<p>Use your <strong>Anthropic API account</strong> with Claude Code on your Mac.</p><section><h3>Add your key on your Mac</h3><p>Open <strong>agent-control-plane</strong> on your Desktop, then double-click <strong>Configure Claude.command</strong>. Paste your API key in that terminal window. Nothing appears while you type.</p><p>Your key stays on your Mac. Do not paste it into a chat.</p><a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">Anthropic API keys ↗</a></section><section><h3>Then select Claude</h3><p>Check the setup below, close this panel and select Claude. You can choose Sonnet, Haiku or Opus in the model menu.</p><p>API usage is billed to your account. Each task has a $1 budget limit. Commands requiring approval are not run automatically.</p></section>';
+    body.innerHTML=`<div><span>Claude Code</span><b data-cli></b></div>
+      <div><a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">Anthropic API key ↗</a><b data-key></b></div>
+      <p>On Mac, open <strong>Configure Claude.command</strong>.</p>`;
     const footer=document.createElement('footer');footer.className='sheet-footer';
-    footer.innerHTML='<p class="setup-status" role="status"></p><button type="button" class="sheet-primary">Check Mac setup</button>';
-    footer.querySelector('.setup-status').textContent=capabilities?.claude?.setup_message||'Check your Mac connection to continue.';
-    footer.querySelector('button').onclick=async()=>{const button=footer.querySelector('button'),status=footer.querySelector('.setup-status');button.disabled=true;button.textContent='Checking…';errorIn(dialog,'');try{const data=await loadModels(true);status.textContent=data.claude.setup_message;}catch(error){status.textContent='Could not check your Mac. Check the connection and retry.';errorIn(dialog,error);}finally{button.disabled=false;button.textContent='Check Mac setup';}};
-    inner.append(body,footer);dialog.showModal();return false;
+    footer.innerHTML='<p class="setup-status" role="status" hidden></p><button type="button" class="sheet-primary">Check again</button>';
+    const status=footer.querySelector('.setup-status'),button=footer.querySelector('button');
+    const draw=source=>{
+      body.querySelector('[data-cli]').textContent=source?(source.installed?'Installed':'Missing'):'—';
+      body.querySelector('[data-key]').textContent=source?(source.configured?'Saved':'Required'):'—';
+      status.hidden=Boolean(source);status.textContent=source?'':'Mac unavailable';
+    };
+    draw(capabilities?.claude);inner.append(body,footer);
+    return new Promise(resolve=>{
+      dialog.addEventListener('close',()=>resolve(dialog.returnValue==='ready'),{once:true});
+      button.onclick=async()=>{
+        button.disabled=true;button.textContent='Checking…';
+        try{
+          const {claude}=await loadModels(true);
+          if(!dialog.open)return;
+          if(claude.available)dialog.close('ready');else draw(claude);
+        }catch(_){draw(null);}
+        finally{button.disabled=false;button.textContent='Check again';}
+      };
+      dialog.showModal();
+    });
   }
   function openModels(){
-    const dialog=sheet('Model & reasoning','models-sheet models-popover'),inner=dialog.querySelector('.sheet-inner');
+    const dialog=sheet(provider==='claude'?'Claude model':'Model & reasoning','models-sheet models-popover'),inner=dialog.querySelector('.sheet-inner');
     const anchor=modelButton.getBoundingClientRect(),viewportWidth=document.documentElement.clientWidth,viewportHeight=window.visualViewport?.height||window.innerHeight;
     dialog.style.left=`${Math.max(12,Math.min(anchor.left,viewportWidth-Math.min(380,viewportWidth-24)-12))}px`;
     dialog.style.bottom=`${Math.max(12,viewportHeight-anchor.top+8)}px`;
@@ -268,14 +292,15 @@
     modelButton.setAttribute('aria-expanded','true');
     const list=document.createElement('div');list.className='model-list';list.innerHTML='<p class="sheet-empty">Loading models from your Mac…</p>';
     const footer=document.createElement('footer');footer.className='sheet-footer';footer.innerHTML='<div class="effort-control"><label for="reasoningEffort">Reasoning</label><select id="reasoningEffort" aria-label="Reasoning level"></select></div><button type="button" class="sheet-primary">Done</button>';
+    footer.querySelector('.effort-control').hidden=provider==='claude';
     if(provider==='codex'){const policy=document.createElement('p');policy.className='workflow-hint';policy.textContent='Project changes: test → local commit. Push stays manual.';footer.querySelector('button').before(policy);}
     inner.append(list,footer);footer.querySelector('button').onclick=()=>dialog.close();
     const updateEfforts=()=>{const select=footer.querySelector('select'),config=settings(),entry=capabilities?.[provider]?.models?.find(item=>item.id===config.model);select.replaceChildren(new Option('Default',''));(entry?.efforts||[]).forEach(effort=>select.add(new Option(effort[0].toUpperCase()+effort.slice(1),effort)));select.value=config.effort||'';select.disabled=!entry;};
     const draw=()=>{const source=capabilities?.[provider];list.replaceChildren();if(!source?.available){list.innerHTML='<p class="sheet-empty">This agent is not configured on your Mac.</p>';updateEfforts();return;}
-      const options=[{id:'',name:'Mac default',description:source.default_model?`Uses your Mac configuration · ${source.default_model}`:'Uses your Mac configuration'},...(source.models||[])];
-      options.forEach(entry=>{const row=document.createElement('button');row.type='button';row.className='model-row';row.setAttribute('aria-pressed',String(settings().model===entry.id));row.innerHTML=`<span><b>${escape(entry.name)}</b><small>${escape(entry.description||'')}</small></span><span class="model-check">${settings().model===entry.id?'✓':''}</span>`;row.onclick=()=>{preferences[provider]={model:entry.id,effort:''};localStorage.setItem('agent_model_preferences',JSON.stringify(preferences));syncModel();draw();};list.append(row);});updateEfforts();if(source.error)errorIn(dialog,source.error);
+      const options=provider==='claude'?(source.models||[]):[{id:'',name:'Mac default',description:source.default_model?`Uses your Mac configuration · ${source.default_model}`:'Uses your Mac configuration'},...(source.models||[])];
+      options.forEach(entry=>{const row=document.createElement('button');row.type='button';row.className='model-row';row.setAttribute('aria-pressed',String(settings().model===entry.id));row.innerHTML=`<span><b>${escape(entry.name)}</b><small>${escape(entry.description||'')}</small></span><span class="model-check">${settings().model===entry.id?'✓':''}</span>`;row.onclick=()=>{chooseModel({model:entry.id,effort:''});draw();};list.append(row);});updateEfforts();if(source.error)errorIn(dialog,source.error);
     };
-    footer.querySelector('select').onchange=(event)=>{preferences[provider]={...settings(),effort:event.target.value};localStorage.setItem('agent_model_preferences',JSON.stringify(preferences));syncModel();};
+    footer.querySelector('select').onchange=(event)=>{chooseModel({...settings(),effort:event.target.value});};
     loadModels().then(()=>{if(dialog.isConnected)draw();}).catch(error=>{errorIn(dialog,error);list.innerHTML='<button type="button" class="sheet-primary">Retry loading models</button>';list.querySelector('button').onclick=()=>{dialog.close();capabilities=null;openModels();};});dialog.showModal();
   }
   modelButton.onclick=openModels;syncModel();

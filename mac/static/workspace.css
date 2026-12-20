@@ -175,10 +175,10 @@
 }
 .workspace-sheet [hidden]{display:none!important}
 .claude-setup-body{padding:0 20px 18px;overflow-y:auto;min-height:0}
-.claude-setup-body p{font-size:13px;line-height:1.6;color:#6c6c65;margin:4px 0 12px}
-.claude-setup-body section{border-top:1px solid #eeeee9;padding-top:14px;margin-top:14px}
-.claude-setup-body h3{font-size:14px;font-weight:600;margin:0 0 6px}
-.claude-setup-body a{display:inline-flex;align-items:center;min-height:40px;font-size:13px;color:#30302d;text-underline-offset:3px}
+.claude-setup-body div{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;border-bottom:1px solid var(--line);font-size:14px}
+.claude-setup-body b{color:#60635d;font-size:12px;font-weight:500}
+.claude-setup-body p{margin:14px 0 0;font-size:13px;color:#60635d;overflow-wrap:anywhere}
+.claude-setup-body a{color:inherit;text-underline-offset:3px}
 /* Project management lives in the sidebar; the chat heading is a compact file entry. */
 #sidebar { display:flex; flex-direction:column; overflow:hidden; }
 #sidebar > :not(#tasks) { flex-shrink:0; }
@@ -205,7 +205,7 @@
 .task,.task-menu-button{-webkit-tap-highlight-color:transparent}
 .task:focus:not(:focus-visible),.task-menu-button:focus:not(:focus-visible){outline:none;box-shadow:none}
 .project-menu-button svg { width:18px; height:18px; }
-.project-pin { display:inline-flex; vertical-align:middle; margin-left:5px; color:#85857c; }
+.project-pin { display:inline-flex; flex:none; margin-left:5px; color:#85857c; }
 .project-pin svg { width:12px; height:12px; }
 .project-options { position:fixed; margin:0; padding:6px; width:210px; max-width:calc(100vw - 16px); max-height:calc(100dvh - 16px); overflow:auto; border:1px solid #e3e3de; border-radius:12px; background:#fff; box-shadow:0 8px 32px #00000018; }
 .project-options::backdrop { background:#00000008; }
@@ -419,7 +419,7 @@
 @media(max-width:380px){.github-dialog{padding:16px}}
 
 /* Mac history: a separate, temporary list with a fixed search bar and footer. */
-#browseMac{display:flex;flex:none;align-items:center;gap:9px;padding:0 10px;min-height:40px;border:0;border-radius:9px;background:none;color:#376658;margin:-5px 0 2px;font-size:13px;text-align:left;font-weight:500}
+#browseMac{display:flex;flex:none;align-items:center;gap:8px;padding:0 11px;min-height:40px;border:0;border-radius:9px;background:none;color:#376658;margin:-5px 0 2px;font-size:13px;text-align:left;font-weight:500}
 #browseMac span{flex:1}
 #browseMac svg,.mac-sheet svg{width:17px;height:17px;flex:none}
 #browseMac:hover,#browseMac:active{background:#e8eee9}
@@ -478,8 +478,6 @@
 .mac-settings footer{justify-content:flex-end}
 .mac-notice button{display:block;border:0;border-radius:9px;background:#2b322e;color:white;padding:10px 16px;margin-top:9px;min-height:44px}
 @media(hover:none){.mac-row:hover,.mac-sheet button.mac-title:hover{background:transparent}}
-.chat-row-title .chat-unread{width:7px;height:7px;border-radius:50%;flex:none;background:#2864dc}
-.chat-complete{position:fixed;z-index:39;top:calc(env(safe-area-inset-top,0px) + 14px);left:50%;transform:translateX(-50%);max-width:calc(100vw - 40px);border:none;background:#262824;color:white;padding:12px 18px;min-height:44px;box-shadow:0 5px 20px #0002;border-radius:16px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 
 /* Editing preserves the existing draft until the change is sent or cancelled. */
 .messages .message-edit{display:flex;justify-content:flex-end;margin:-18px 0 10px}

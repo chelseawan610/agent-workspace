@@ -32,7 +32,7 @@ def main():
         if os.path.exists(temporary):
             os.unlink(temporary)
     print('密钥已通过 Models API 校验并安全保存。此校验不生成模型回复。')
-    print('回到网页，刷新后选择 Claude。首次使用请先发一句“你好”验证额度。')
+    print('回到网页，在 Claude 面板点 Check again。')
     print('模型回复与工具任务按官方 API 计费；每次任务默认预算上限为 1 美元。')
 
 

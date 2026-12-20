@@ -147,10 +147,31 @@ class ConversationsTest(unittest.TestCase):
         self.assertEqual(migrated["output"], original["output"])
         self.assertEqual(migrated["turns"][0]["session_id"], "session-a")
 
+    def test_claude_project_gets_only_its_current_documents(self):
+        def upload(name):
+            return app.save_attachment(app.DB_PATH, {'kind':'file','name':name,'data':'aGVsbG8='})
+        doc = upload('notes.txt')
+        upload('unrelated.txt')
+        observed = []
+        def launch(command, **kwargs):
+            directory = Path(command[command.index('--add-dir')+1])
+            observed.append((directory, [file.read_bytes() for file in directory.iterdir()]))
+            return FakeProcess(json.dumps({'type':'result','subtype':'success','result':'ok'}))
+        with patch.object(app.claude_provider, 'capabilities', return_value={'available':True}), \
+             patch.object(app.subprocess,'Popen',side_effect=launch):
+            job = app.start_provider('claude', 'summarize', str(self.root), attachment_ids=[doc['id']])
+        self.assertEqual(app.JOBS[job]['state'],'succeeded')
+        directory, files = observed[0]
+        self.assertEqual(files,[b'hello'])
+        self.assertFalse(directory.exists())
+        self.assertEqual(app.get_attachment(app.DB_PATH,doc['id'])[1].read_bytes(),b'hello')
+
     def test_long_output_and_missing_cli_are_persisted(self):
         job_id, _ = self.run_turn("long", output=events("x" * 15000))
         self.assertGreater(len(app.JOBS[job_id]["turns"][0]["output"]), 15000)
-        with patch.object(app.subprocess, "Popen", side_effect=FileNotFoundError):
+        # Simulate an executable disappearing after the setup check.
+        with patch.object(app.claude_provider, 'capabilities', return_value={'available': True}), \
+             patch.object(app.subprocess, "Popen", side_effect=FileNotFoundError):
             app.start_provider("claude", "next", str(self.root), job_id)
         app.JOBS.clear()
         app.db_init()

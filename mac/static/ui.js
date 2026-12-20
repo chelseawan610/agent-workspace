@@ -260,10 +260,10 @@
   for (const provider of ["codex", "claude"]) {
     const button = document.querySelector(`#${provider}`);
     const name = provider === "claude" ? "Claude" : "Codex";
-    button.innerHTML = `${providerIcons[provider]}<span>${name}</span><span class="provider-check" aria-hidden="true">✓</span>`;
+    button.innerHTML = `${providerIcons[provider]}<span>${name}</span>`;
     button.title = `Use ${name} for the next reply`;
   }
-  const setProvider = (provider) => {
+  const setProvider = (provider,config) => {
     const selected = provider === "claude" ? "claude" : "codex";
     for (const name of ["codex", "claude"]) {
       const button = document.querySelector(`#${name}`);
@@ -274,12 +274,18 @@
     document.querySelector("#prompt").placeholder = `Message ${name}…`;
     document.querySelector("#prompt").setAttribute("aria-label", `Message ${name}`);
     document.querySelector("#send").title = `Send to ${name}`;
-    window.workspaceFeatures?.setProvider(selected);
+    window.workspaceFeatures?.setProvider(selected,config);
     if (document.querySelector('#steer')) updateSendState();
   };
-  document.querySelector("#codex")?.addEventListener("click", () => setProvider("codex"));
+  function selectAgent(name){
+    setProvider(name);
+    persistComposerDrafts();
+    sendError.hidden=true;
+  }
+  document.querySelector("#codex")?.addEventListener("click", () => selectAgent("codex"));
   document.querySelector("#claude")?.addEventListener("click", async () => {
-    if (await window.workspaceFeatures?.chooseClaude()) setProvider("claude");
+    const key=activeDraftKey;
+    if (await window.workspaceFeatures?.chooseClaude() && activeDraftKey===key && !document.querySelector('#claude').disabled) selectAgent('claude');
   });
   setProvider("codex");
   const escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
@@ -298,7 +304,7 @@
   const blankDraft=()=>({text:'',attachments:[]});
   const editBar=document.createElement('div');
   editBar.className='edit-bar';editBar.hidden=true;
-  editBar.innerHTML='<span role="status">Editing · sends as a new message</span><button type="button">Cancel</button>';
+  editBar.innerHTML='<span role="status">Editing</span><button type="button">Cancel</button>';
   document.querySelector('.composer').prepend(editBar);
   const readLocation=()=>sessionStorage.getItem(draftLocation)||localStorage.getItem(draftLocation);
   const initialLocation=readLocation();
@@ -321,7 +327,7 @@
   function storedDraft(draft){
     const attachments=draft.attachments.filter(item=>item.id&&item.state==='ready')
       .map(({id,name,kind,mime,size})=>({id,name,kind,mime,size,state:'ready'}));
-    const saved={text:draft.text,attachments};
+    const saved={text:draft.text,attachments,agent:draft.agent};
     if(draft.editing){
       saved.editing=draft.editing;
       saved.previous=storedDraft(draft.previous);
@@ -359,9 +365,19 @@
     composerDrafts.delete(key);
     localStorage.removeItem(draftStorageKey(key));
   }
+  function selectedAgent(){
+    const {model,effort}=window.workspaceFeatures.snapshot();
+    return {provider:document.querySelector('#claude').classList.contains('active')?'claude':'codex',model,effort};
+  }
+  function restoreAgent(draft,job){
+    const agent=draft.agent||job;
+    if(job?.mac_thread||job?.state==='mac_busy')setProvider('codex',agent?.provider==='codex'?agent:job);
+    else if(agent?.provider)setProvider(agent.provider,agent);
+  }
   function persistComposerDrafts(){
     const draft=readDraft(activeDraftKey);
     draft.text=promptInput.value;
+    draft.agent=selectedAgent();
     draft.attachments=window.workspaceFeatures.draftItems();
     writeDraft(activeDraftKey,draft);
     rememberLocation();
@@ -372,6 +388,7 @@
     promptInput.value=draft.text;
     editBar.hidden=!draft.editing;
     window.workspaceFeatures.swapDraft(draft.attachments);
+    restoreAgent(draft,latestJobs.find(job=>job.id===key));
     resizeComposer();
   }
   function switchComposerDraft(key){
@@ -382,7 +399,9 @@
   function beginEdit(turn){
     const current=readDraft(activeDraftKey);
     if(current.editing||isSubmitting())return;
-    const edited={text:turn.prompt||'',attachments:(turn.attachments||[]).map(a=>({...a,state:'ready'})),
+    sendError.hidden=true;
+    current.agent=selectedAgent();
+    const edited={agent:turn.provider?{provider:turn.provider,model:turn.model,effort:turn.effort}:current.agent,text:turn.prompt||'',attachments:(turn.attachments||[]).map(a=>({...a,state:'ready'})),
       editing:turn.id,previous:current};
     displayDraft(activeDraftKey,edited);
     persistComposerDrafts();updateSendState();
@@ -392,6 +411,7 @@
   editBar.querySelector('button').onclick=()=>{
     const old=readDraft(activeDraftKey).previous;
     if(!old)return;
+    sendError.hidden=true;
     window.workspaceFeatures.clearImages();
     displayDraft(activeDraftKey,old);persistComposerDrafts();updateSendState();
     promptInput.focus({preventScroll:true});
@@ -401,7 +421,8 @@
   function takeDraft(localId){
     const key=activeDraftKey;
     const original=readDraft(key);
-    const next=original.previous||blankDraft();
+    original.agent=selectedAgent();
+    const next=original.previous||{...blankDraft(),agent:original.agent};
     if(key!==localId){
       pendingDraftOrigins.set(localId,key);
       composerDrafts.set(key,blankDraft());
@@ -420,11 +441,13 @@
       }else if(success)discardDraft(outgoing.key);
     }
     if(activeDraftKey===localId){activeDraftKey=target;rememberLocation();}
-    const restoreEdit=outgoing.original.editing&&next===outgoing.original.previous;
-    if(!success&&(restoreEdit||!hasContent(next))){
-      writeDraft(target,outgoing.original);
-      if(activeDraftKey===target)displayDraft(target,outgoing.original);
-    }else writeDraft(target,next);
+    if(success){writeDraft(target,next);return;}
+    // Keep both texts if a second message was typed before the failure.
+    // Cancel or a successful retry returns to the newer draft.
+    const restored=hasContent(next)&&next!==outgoing.original.previous
+      ? {...outgoing.original,editing:'retry',previous:next} : outgoing.original;
+    writeDraft(target,restored);
+    if(activeDraftKey===target)displayDraft(target,restored);
   }
   function remapProjectDrafts(remap){
     const prefix=draftStorageKey('new:');
@@ -460,6 +483,7 @@
     rememberLocation();updateSendState();
     promptInput.addEventListener('input',persistComposerDrafts);
     document.addEventListener('attachments-changed',persistComposerDrafts);
+    document.addEventListener('model-changed',persistComposerDrafts);
     document.addEventListener('upload-finished',event=>{
       for(const [key,draft] of composerDrafts){
         if((key!==activeDraftKey&&draft.attachments.includes(event.detail))||
@@ -783,7 +807,7 @@
     return {busy,stopping,action:busy&&!hasDraft?'stop':'send',
       label:stopping?'Stopping…':sending?'Sending…':busy?hasDraft?'Queue':'Stop':'Send',
       sendDisabled:stopping||sending||(busy&&!hasDraft?!stoppable:uploading||!hasDraft),
-      showSteer:busy&&hasDraft,steerDisabled:stopping||sending||uploading||!running?.can_steer||running.provider!=='codex',
+      showSteer:busy&&hasDraft&&running?.provider==='codex',steerDisabled:stopping||sending||uploading||!running?.can_steer||running.provider!=='codex',
       showStop:busy&&hasDraft,stopDisabled:stopping||sending||!stoppable,
       steerTitle:running?.provider==='codex'&&running.can_steer?'Guide the current Codex reply using its current model.':'Guidance is available once a Codex turn is ready. Queue remains available.'};
   }
@@ -792,14 +816,12 @@
     const uploading = Boolean(window.workspaceFeatures?.hasPendingImages());
     const hasDraft=Boolean(promptInput.value.trim()||window.workspaceFeatures?.attachmentRecords()?.length||uploading);
     const state=composerState(active,hasDraft,uploading,isSubmitting(),stopRequests.has(selectedJobId));
-    document.querySelector('#claude').disabled=Boolean(active?.mac_thread||state.desktop);
-    if(active?.mac_notice){state.sendDisabled=true;state.label='View only';}
+    const claude=document.querySelector('#claude');
+    claude.disabled=Boolean(active?.mac_thread||state.desktop);
+    if(claude.disabled&&claude.classList.contains('active'))return setProvider('codex',active.provider==='codex'?active:undefined);
+    if(active?.mac_notice){state.sendDisabled=true;state.label='View only';state.action='send';state.showStop=false;state.showSteer=false;}
     const editing=!editBar.hidden;
-    if(editing){
-      state.showSteer=false;state.action='send';state.label='Send';
-      state.sendDisabled=(state.busy&&!state.desktop)||!hasDraft||state.sendDisabled;
-      if(state.desktop&&!active?.mac_notice)state.label='Queue';
-    }
+    if(editing||claude.classList.contains('active'))state.showSteer=false;
     document.querySelectorAll('[data-edit-message]').forEach(b=>{b.disabled=editing||isSubmitting();});
     if((selectedJobId&&!active)||active?.cachedSummary){state.sendDisabled=true;state.steerDisabled=true;state.steerTitle='Loading this conversation before sending guidance.';}
     send.disabled=state.sendDisabled;send.dataset.action=state.action;
@@ -813,8 +835,14 @@
     if(state.desktop)send.title=state.label;
     stopButton.title=state.desktop?'Cancel queued messages':'Stop current reply and cancel queued messages';stopButton.setAttribute('aria-label',stopButton.title);
   }
-  promptInput.addEventListener('input',updateSendState);
-  document.addEventListener('attachments-changed', updateSendState);
+  promptInput.addEventListener('input',()=>{sendError.hidden=true;updateSendState();});
+  promptInput.addEventListener('keydown',event=>{
+    if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)&&!event.isComposing&&!event.repeat){
+      event.preventDefault();
+      if(send.dataset.action==='send'&&!send.disabled)send.click();
+    }
+  });
+  document.addEventListener('attachments-changed',()=>{sendError.hidden=true;updateSendState();});
   async function stopCurrentRun(){
     const job=latestJobs.find(item=>item.id===selectedJobId);
     const turnIds=(job?.turns||[]).filter(t=>(t.state==='queued'||(t.state==='running'&&!t.desktop_message_id))&&!t.local_pending).map(t=>t.id);
@@ -878,10 +906,19 @@
       return;
     }
     if (send.disabled || isSubmitting()) return;
-    if (!window.workspaceFeatures?.isAvailable()) { sendError.textContent='This agent is not installed on your Mac. Select Codex.'; sendError.hidden=false; return; }
     const claude=document.querySelector('#claude');
     const provider = !claude?.disabled&&claude?.classList.contains("active") ? "claude" : "codex";
+    if (!window.workspaceFeatures?.isAvailable()) {
+      if(provider==='claude')claude.click();
+      else {sendError.textContent='Codex unavailable';sendError.hidden=false;}
+      return;
+    }
     const workspace = document.querySelector("#workspace")?.value;
+    if(provider==='claude' && settings.attachments?.length &&
+       (workspace==='general'||window.workspaceFeatures.attachmentRecords().some(a=>a.kind!=='file'))){
+      sendError.textContent=workspace==='general'?'Use Codex for attachments':'Use Codex for images';
+      sendError.hidden=false;return;
+    }
     const conversationId = selectedJobId || null;
     const original = latestJobs.find(job=>job.id===conversationId);
     const history = (original?.turns || []).filter(turn=>!turn.local_pending);
@@ -906,13 +943,15 @@
         signal:AbortSignal.timeout(45000),
       });
       const data = await response.json();
-      if (!response.ok || !data.job_id) throw new Error(data.error || `HTTP ${response.status}`);
+      if (!response.ok || !data.job_id) throw Object.assign(new Error(data.error || `HTTP ${response.status}`),{status:response.status});
       conversationMutationEpoch++;
       const confirmed=data.job?.turns?.[history.length];
       if(confirmed?.prompt===turn.prompt)messageKeys.set(confirmed.id,turn.id);
       const messages=document.querySelector('#messages');
       if(messages.dataset.job===localId)messages.dataset.job=data.job_id;
       if(pendingSubmissions.get(localId)===pendingSubmission){pendingSubmissions.delete(localId);if(!data.job){pendingSubmission.job.id=data.job_id;pendingSubmissions.set(data.job_id,pendingSubmission);}}
+      // A poll can see the new server ID before the original POST returns.
+      if(localId!==data.job_id)latestJobs=latestJobs.filter(job=>job.id!==data.job_id);
       latestJobs=latestJobs.map(job=>job.id===localId?{...job,id:data.job_id}:job);
       if(selectedJobId===localId)selectedJobId=data.job_id;
       settleDraft(outgoing,localId,data.job_id,true);
@@ -923,16 +962,25 @@
       }
       void poll().catch(()=>{});
     } catch (error) {
-      if(selectedJobId===localId){sendError.textContent = 'Send unconfirmed';sendError.title=String(error.message||error);sendError.hidden = false;}
-      if(pendingSubmissions.get(localId)===pendingSubmission){
-        settleDraft(outgoing,localId,outgoing.key,false);
-        pendingSubmission.turn.state='failed';
-        latestJobs=mergePending(latestJobs.map(job=>job.id===localId?{...job,turns:history}:job));
-        if(selectedJobId===localId){
-          window.renderMessages(latestJobs.find(job=>job.id===localId));
-          if(!conversationId)selectedJobId='';
-        }
+      // Polling may have confirmed an existing conversation before the POST timed out.
+      if(pendingSubmissions.get(localId)!==pendingSubmission){
+        settleDraft(outgoing,localId,localId,true);
+        return;
       }
+      conversationMutationEpoch++;
+      pendingSubmissions.delete(localId);
+      settleDraft(outgoing,localId,outgoing.key,false);
+      latestJobs=latestJobs.filter(job=>job.id!==localId);
+      if(original)latestJobs.push(original);
+      if(selectedJobId===localId){
+        if(original){lastMessageSignature='';window.renderMessages(original);}
+        else newConversation(workspace,true);
+        const rejected=error.status>=400&&error.status<500;
+        sendError.textContent=rejected?'Not sent':'Send unconfirmed';
+        sendError.title=String(error.message||error);sendError.hidden=false;
+      }
+      renderTaskList(latestJobs);
+      void poll().catch(()=>{});
     } finally {
       submittingChats.delete(localId);
       updateSendState();
@@ -1201,13 +1249,23 @@
     syncWorkspacePicker();
   }
   function openJob(job) {
-    job.unread=false;
-    switchComposerDraft(job.id);
-    selectedJobId = job.id;
+    if(job.unread){
+      job.unread=false;
+      try{
+        const key='chat_reads_'+cacheScope();
+        const reads=JSON.parse(localStorage.getItem(key)||'{}');
+        if(reads[job.id]){
+          reads[job.id].unread=false;
+          localStorage.setItem(key,JSON.stringify(reads));
+        }
+      }catch(_){/* Read markers are optional. */}
+    }
+    initialAgentPending=null;
+    selectedJobId=job.id;
+    if(activeDraftKey===job.id)restoreAgent(readDraft(job.id),job);
+    else switchComposerDraft(job.id);
     conversationMutationEpoch++;
     lastJobsSignature = ""; lastMessageSignature = "";
-    setProvider(job.provider || "codex");
-    window.workspaceFeatures?.setProvider(job.provider || "codex", {model:job.model,effort:job.effort});
     selectWorkspace(job.workspace);
     if(job.cachedSummary) {document.querySelector('#messages').innerHTML='<div class="history-skeleton" role="status" aria-label="Loading conversation"><i></i><i></i><i></i></div>';document.querySelector('#chatTitle').textContent=job.title||'Chat';document.querySelector('#chatMeta').textContent='Loading…';}
     else window.renderMessages(job);
@@ -1219,10 +1277,9 @@
     if(job.cachedSummary){cancelPoll();void poll(true);}
   }
   function newConversation(path='general', keepSidebar=false) {
-    if(pendingSubmissions.get(selectedJobId)?.turn.state==='failed')pendingSubmissions.delete(selectedJobId);
+    selectedJobId = "";
     switchComposerDraft(`new:${path}`);
     selectWorkspace(path);
-    selectedJobId = "";
     lastJobsSignature = ""; lastMessageSignature = "";
     const messages = document.querySelector("#messages");
     messages.dataset.job = "";
@@ -1349,7 +1406,7 @@
   function renderTaskList(jobs) {
     jobs=visibleJobs(jobs);
     const search = document.querySelector("#taskSearch")?.value.trim().toLowerCase() || "";
-    const signature = JSON.stringify([taskView, search, selectedJobId, activeSidebarMenu, [...rememberedProjects], [...hiddenProjects], projectSettings, jobs.map((job) => [job.id, job.title, job.workspace, job.updated_at || job.created_at, job.provider, job.state, currentStep(job), job.pinned_at, job.unread])]);
+    const signature = JSON.stringify([taskView, search, selectedJobId, activeSidebarMenu, [...rememberedProjects], [...hiddenProjects], projectSettings, jobs.map((job) => [job.id, job.title, job.workspace, job.updated_at || job.created_at, job.provider, job.state, job.pinned_at, job.unread])]);
     if (signature === lastJobsSignature) return;
     lastJobsSignature = signature;
     document.querySelectorAll("[data-view]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.view === taskView)));
@@ -1357,10 +1414,9 @@
     const sorted = jobs.slice().sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
     const matches = (job) => `${job.title || job.prompt || ""} ${job.workspace || ""} ${projectName(job.workspace)} ${job.provider || ""}`.toLowerCase().includes(search);
     const taskHTML = (job, showProject) => {
-      const step = job.state==="running" ? `<span>${escapeHtml(currentStep(job))}</span>` : "";
       const providerName = job.provider === "claude" ? "Claude" : job.provider === "codex" ? "Codex" : job.provider || "Agent";
       const badge = `<span class="provider-tag ${job.provider === "claude" ? "claude" : job.provider === "codex" ? "codex" : ""}">${providerIcons[job.provider] || ""}${escapeHtml(providerName)}</span>`;
-      return `<div class="task-row ${job.id === selectedJobId ? "selected" : ""}"><button class="task" data-id="${escapeHtml(job.id)}"><i class="task-dot ${escapeHtml(job.state)}"></i><span><b class="chat-row-title">${job.unread?'<i class="chat-unread" aria-label="Unread"></i>':''}<span>${escapeHtml(job.title || `${job.provider || job.command} task`)}</span>${job.pinned_at?`<span class="chat-pin" aria-label="Pinned" title="Pinned in Recent">${chatPinIcon}</span>`:''}</b>${showProject ? `<span class="task-project" title="${escapeHtml(job.workspace || "")}">${escapeHtml(projectName(job.workspace))}</span>` : ""}<span class="task-detail">${badge}<span class="state-tag ${escapeHtml(job.state)}">${escapeHtml(labels[job.state] || job.state)}</span>${step}</span></span></button><button type="button" class="task-menu-button" data-actions="${escapeHtml(job.id)}" aria-label="Chat options: ${escapeHtml(job.title || 'Chat')}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></div>`;
+      return `<div class="task-row ${job.id === selectedJobId ? "selected" : ""}"><button class="task" data-id="${escapeHtml(job.id)}"><i class="task-dot ${escapeHtml(job.state)}" ${job.unread?'role="img" aria-label="Unread"':'aria-hidden="true"'}></i><span><b class="chat-row-title" data-unread="${Boolean(job.unread)}"><span>${escapeHtml(job.title || `${job.provider || job.command} task`)}</span>${job.pinned_at?`<span class="chat-pin" aria-label="Pinned" title="Pinned in Recent">${chatPinIcon}</span>`:''}</b>${showProject ? `<span class="task-project" title="${escapeHtml(job.workspace || "")}">${escapeHtml(projectName(job.workspace))}</span>` : ""}<span class="task-detail">${badge}<span class="state-tag ${escapeHtml(job.state)}">${escapeHtml(labels[job.state] || job.state)}</span></span></span></button><button type="button" class="task-menu-button" data-actions="${escapeHtml(job.id)}" aria-label="Chat options: ${escapeHtml(job.title || 'Chat')}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></div>`;
     };
     if (taskView === "recent") {
       let previousDay = "";
@@ -1389,7 +1445,7 @@
         const pinned=projectSettings[path]?.pinned;
         const mode=projectSettings[path]?.sync;
         const count=mode==='private'?'Mac only':(mode==='auto'?'Auto · ':'')+(running?running+' Running · ':'')+items.length;
-        return `<details class="project-group" data-path="${escapeHtml(path)}" ${expandedProjects.has(path) || search ? "open" : ""}><summary title="${escapeHtml(path)}">${folderIcon}<span class="project-heading"><b>${escapeHtml(projectName(path))}${pinned?'<span class="project-pin" aria-label="Pinned"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m16 3 5 5-4 1-4 5v4l-3-3-6 6 6-6-3-3h4l5-4z"/></svg></span>':''}</b><small>${path==='general'?'Questions without a project':escapeHtml(shortPath(path))}</small></span><span class="project-count">${count}</span><button type="button" class="project-menu-button" data-project-menu="${escapeHtml(path)}" aria-haspopup="dialog" aria-label="Project options: ${escapeHtml(projectName(path))}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></summary><div class="project-threads">${shown.map((job) => taskHTML(job, false)).join("") || '<p class="empty-tasks">No chats yet</p>'}</div></details>`;
+        return `<details class="project-group" data-path="${escapeHtml(path)}" ${expandedProjects.has(path) || search ? "open" : ""}><summary title="${escapeHtml(path)}">${folderIcon}<span class="project-heading"><b><span>${escapeHtml(projectName(path))}</span>${pinned?'<span class="project-pin" aria-label="Pinned"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m16 3 5 5-4 1-4 5v4l-3-3-6 6 6-6-3-3h4l5-4z"/></svg></span>':''}</b><small>${path==='general'?'No project':escapeHtml(shortPath(path))}</small></span><span class="project-count">${count}</span><button type="button" class="project-menu-button" data-project-menu="${escapeHtml(path)}" aria-haspopup="dialog" aria-label="Project options: ${escapeHtml(projectName(path))}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></summary><div class="project-threads">${shown.map((job) => taskHTML(job, false)).join("") || '<p class="empty-tasks">No chats yet</p>'}</div></details>`;
       }).join("") || '<p class="empty-tasks">Choose a folder to start your first project.</p>';
       tasks.querySelectorAll(".project-group").forEach((group) => {
         group.addEventListener("toggle", () => {
@@ -1412,7 +1468,7 @@
   document.querySelector("#newConversation")?.addEventListener("click", () => newConversation());
   const openProject = document.createElement("button");
   openProject.className = "project-new";
-  openProject.textContent = "Open project…";
+  openProject.innerHTML = `${folderIcon}<span>Open project…</span>`;
   openProject.id = 'openProject';
   openProject.onclick = () => window.workspaceFeatures.openFolders({current:'',recent:[...rememberedProjects].filter(path=>!hiddenProjects.has(path)),onChoose:(workspace)=>{
     rememberedProjects.add(workspace.id);hiddenProjects.delete(workspace.id);expandedProjects.add(workspace.id);
@@ -1510,11 +1566,12 @@
       workspace, name:projectName(workspace),
       onPush:()=>openPushDialog(workspace),
       onPrepare:()=>{
-        newConversation(workspace);setProvider('codex');
+        newConversation(workspace);
         if(promptInput.value||window.workspaceFeatures.draftItems().length){
           mutationError('Your draft is still here. Send it or clear it before preparing a commit.');
           return;
         }
+        setProvider('codex');
         promptInput.value='请检查这个项目的 Git 状态，排除密钥、环境文件、依赖、缓存和不适合提交的大文件。检查已有改动并运行相关测试；没有阻碍时，仅暂存确认属于本次任务的文件并创建本地 commit。不要 push，也不要修改 GitHub 仓库。';
         persistComposerDrafts();resizeComposer();updateSendState();promptInput.focus();
       }
@@ -1562,28 +1619,15 @@
     const key='chat_reads_'+cacheScope();
     const previous=JSON.parse(localStorage.getItem(key)||'{}')||{};
     const next={};
-    const finished=[];
     const busy=state=>['running','queued','mac_busy'].includes(state);
     for(const job of jobs){
       const old=previous[job.id],at=job.updated_at||job.created_at;
       const done=old&&busy(old.state)&&!busy(job.state)&&!job.mac_notice;
       job.unread=Boolean(job.id!==selectedJobId&&!busy(job.state)&&old&&(old.unread||done||at>old.at));
       next[job.id]={at,state:job.state,unread:job.unread};
-      if(done&&job.unread)finished.push(job);
     }
     const encoded=JSON.stringify(next);
     if(encoded!==JSON.stringify(previous))localStorage.setItem(key,encoded);
-    if(!finished.length)return;
-    document.querySelector('.chat-complete')?.remove();
-    const notice=document.createElement('button');
-    notice.type='button';notice.className='chat-complete';
-    notice.textContent=finished.length===1?(labels[finished[0].state]||'Updated')+' · '+finished[0].title:finished.length+' chats updated';
-    notice.onclick=()=>{
-      const job=latestJobs.find(item=>item.id===finished[0].id);
-      notice.remove();if(job)openJob(job);
-    };
-    document.body.append(notice);
-    setTimeout(()=>notice.remove(),5500);
   }
   async function decorate(signal) {
     if(folderRenamePending)return;
@@ -1610,8 +1654,14 @@
     if(selectedJobId&&!immediate&&!isSubmitting()&&!pendingSubmissions.has(selectedJobId)){
       newConversation('general',true);
     }
-    if(immediate&&!immediate.cachedSummary)window.renderMessages(immediate);
-    else if(!selectedJobId){document.querySelector('#messages').innerHTML='<div class="welcome"><h3>What would you like to do?</h3><p>Ask a question here, or open a project from the sidebar.</p></div>';}
+    if(immediate&&!immediate.cachedSummary){
+      if(initialAgentPending===immediate.id){
+        restoreAgent(readDraft(immediate.id),immediate);
+        initialAgentPending=null;
+      }
+      window.renderMessages(immediate);
+    }
+    else if(!selectedJobId){document.querySelector('#messages').innerHTML='<div class="welcome"><h3>What would you like to do?</h3><p>Choose an agent and start a conversation.</p></div>';}
     document.querySelector('#historySync')?.remove();
     const workspaceData=mergeProjectSettings(await workspaceRequest || lastWorkspaceData);
     if(signal.aborted||requestEpoch!==conversationMutationEpoch)return;
@@ -1681,8 +1731,8 @@
   function saveWorkspaceSnapshot(jobs,workspaces) {
     const signature=JSON.stringify([selectedJobId,workspaces,jobs.map(job=>[job.id,job.title,job.updated_at,job.state,job.turns?.length])]);
     if(signature===snapshotSignature)return;snapshotSignature=signature;
-    const compact=jobs.map(job=>{const {turns,output,prompt,...meta}=job;
-      if(job.mac_thread)return {...meta,cachedSummary:true,turns:[]};return {...meta,cachedSummary:Boolean(job.cachedSummary)||job.id!==selectedJobId,turns:job.id===selectedJobId?(turns||[]).slice(-4):[]};});
+    const compact=jobs.filter(job=>!job.id.startsWith('pending-')).map(job=>{const {turns,output,prompt,...meta}=job;
+      if(job.mac_thread)return {...meta,cachedSummary:true,turns:[]};return {...meta,cachedSummary:Boolean(job.cachedSummary)||job.id!==selectedJobId,turns:job.id===selectedJobId?(turns||[]).filter(t=>!t.local_pending).slice(-4):[]};});
     try{const value=JSON.stringify({scope:cacheScope(),selectedJobId,jobs:compact,workspaces,savedAt:Date.now()});if(value.length<2000000)localStorage.setItem('workspace_snapshot',value);}catch(_){/* Storage may be full or disabled. Live history still works. */}
   }
   function restoreWorkspaceSnapshot() {
@@ -1747,6 +1797,7 @@
   window.addEventListener('focus', resumeLiveUpdates);
   window.addEventListener('online', resumeLiveUpdates);
   restoreWorkspaceSnapshot();
+  let initialAgentPending=selectedJobId||null;
   initDrafts();
   poll();
   if(localStorage.getItem('control_token')) window.workspaceFeatures?.loadModels().catch(()=>{});

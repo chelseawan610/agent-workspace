@@ -1,4 +1,57 @@
-# Agent Control Plane
+# Agent Workspace
+
+在手机上接着做 Mac 上的项目。打开已有 Codex 会话，发下一条消息，查看文件和执行进度，或切换到可选的 Claude Code。关掉网页后，任务仍由在线的 Mac 执行。
+
+**单用户自托管，适合自己控制自己的 Mac。** 网页直接运行的 Codex 任务具有当前用户的文件和命令执行权限，默认不需要逐次审批。持有控制令牌的人也能操作项目和 Git。每位使用者应独立部署，避免共享令牌、公开演示实例或通过公网 HTTP 登录。
+
+## 在 Mac 上开始
+
+需要 macOS、Python 3.11 或更高版本，以及已在 Mac 上完成登录的 Codex CLI。服务使用 Python 标准库，前端依赖已随仓库提供。在仓库根目录执行以下命令。
+
+```bash
+cd mac
+./install_local.sh
+./diagnose.sh
+```
+
+1. 打开 `http://127.0.0.1:8000/`。在本机打开 `mac/.env`，把 `CONTROL_TOKEN=` 后的随机值填进连接框。令牌保存在当前浏览器。不要将令牌发到聊天、截图或 issue 中。
+2. 点 `New chat` 提问，或点 `Open project…` 选择 Mac 文件夹。项目右侧的 `⋯ → New chat` 会在该目录开始新任务。
+3. 需要在外面使用时，按下方的手机连接说明设置 HTTPS。Mac 需要保持唤醒和联网。
+
+安装器默认只在本机监听。它为当前用户生成 `launchd` 服务，保留已有的 `mac/.env`。自定义可执行文件或端口时请参考 `mac/.env.example`，路径含空格要加引号。等待任务结束后重新运行安装脚本即可生效。首次启动可能需要几秒，诊断未通过可检查 `mac/logs/`。默认运行数据在 `~/agent-control-plane-runtime/`，包括会话数据库和附件。升级前请备份该目录和私有配置。
+
+## 支持范围
+
+| 操作 | Codex | Claude Code（可选） |
+| --- | --- | --- |
+| 网页新建对话、排队、停止、编辑后重发 | 支持 | 支持 |
+| 续聊从 Mac 导入的 Codex thread | 支持 | 不可切换 |
+| 运行中补充要求 `Steer` | 网页直接执行时支持 | 不支持 |
+| 附件 | 图片和文档 | 仅项目中的文档，读取能力取决于 CLI |
+| 模型选择 | 从本机读取模型和推理档位 | Sonnet、Haiku、Opus |
+
+`Not sent` 表示请求被拒绝。`Send unconfirmed` 表示网页没拿到确认，先检查会话再决定是否重试。若等待时又写了下一条，重试成功或取消编辑后会回到后写的草稿。网页不会在后台自动重发。
+
+## 启用 Claude
+
+在 Mac 上安装 Claude Code，双击仓库根目录的 `Configure Claude.command`，在本机终端输入自己的 Anthropic API Key。回到网页，点 `Claude → Check again`。检查通过会选中 Claude，默认 Sonnet。检查只确认本机命令可执行并有密钥配置，实际调用仍可能受模型权限和额度限制。
+
+- 配置脚本通过 Models API 校验密钥，保存到 `~/.config/agent-control-plane/anthropic.json`。网页只显示安装和配置状态。服务通过 Claude Code 使用 API Key，不读取个人订阅登录。API 费用由各自的账户承担。默认每次传递 1 美元预算和最多 20 个 agent 轮次，可用 `CLAUDE_MAX_BUDGET_USD` 修改预算参数。
+- General 关闭工具。项目允许文件读取、搜索和编辑，需额外审批的命令不会由网页自动批准。当前轮的文档单独复制到临时目录，进程结束后清理。没有手机端工具审批入口。
+- 同一代理可续接原生会话。切换代理时会向新代理传入历史对话，涉及敏感项目时请先确认数据可以发给这个服务商。Claude 对话保存在工作台，不会注册成 Codex 桌面会话。
+
+## 从手机连接
+
+默认安装不需要 VPS。可通过自己的私有网络 HTTPS 入口访问本机服务。采用 VPS 时，请使用自己信任的反向代理主机，HTTPS 在该主机终止。
+
+1. 准备指向 VPS 的域名、已能用 SSH 密钥登录的普通用户，以及允许远程端口转发的 SSH 服务。确认域名解析和防火墙允许 HTTPS 及证书验证。先从 Mac 手动连接一次以确认主机指纹。
+2. 用 `vps/Caddyfile.example` 配置 HTTPS，或在专用 Ubuntu 主机上执行 `sudo bash vps/bootstrap_vps.sh workspace.example.com`，替换为自己的域名。脚本保留原有 SSH 用户、密钥和防火墙规则。若已有不同的 Caddyfile，请手动合并站点配置。
+3. 在 Mac 的 `mac/.env` 中设置 `VPS_HOST`、`VPS_USER` 和 `SSH_KEY`，按需设置 `VPS_FORWARD_PORT`（默认 18000，与 Caddy 目标端口一致）。在 `mac/` 重新运行 `./install_local.sh` 和 `./diagnose.sh`。移除 `VPS_HOST` 并重新安装可停用对应的隧道。
+4. 在手机打开自己的 HTTPS 域名，确认证书正常后输入控制令牌。不要对外开放 8000 或 18000 端口。
+
+## 开发与验证
+
+在 `mac/` 运行 `python3.12 -m unittest discover`。浏览器回归还需 Node.js、Playwright、Chromium 和 uv。可用 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指定本机 Chrome。运行 `node test_product_flow.cjs` 检查侧栏、Claude 配置和失败重试，运行 `node test_draft_recovery.cjs` 检查草稿与中断。两者使用临时服务和模拟请求。完整脚本可用 `for t in test_*.cjs; do node "$t" || exit 1; done` 运行。
 
 ## 在手机接着聊 Mac 上的 Codex 会话
 
@@ -7,7 +60,7 @@
 - 网页中的置顶、别名和隐藏会同步到连接同一服务的浏览器，与 Codex 桌面端分别管理。`Hide from web` 可在 `Hidden → Restore` 恢复。删除网页记录会保留 Mac 历史。它不会因自动同步再次出现，但仍可从 Mac 手动加入符合条件的桌面会话。
 - 在 `Projects → ⋯ → Project sync` 选择 `Manual`（默认）、`Auto-sync`（只加入开启后在该目录新建的交互会话）或 `Mac only`（在网页隐藏这个目录的会话，保留项目入口以便改回）。每个目录单独设置，子目录不继承。持有网页访问权限的人也能调整设置，隐藏用于列表管理。
 - 在网页给已打开的 Codex 会话发消息时，如果电脑端正在运行或占用写入权，消息会进入同一 thread 的原生队列。排队期间可点 `Cancel`，电脑开始执行后可在电脑端停止。原生队列沿用该会话的模型和权限，网页按消息 ID 同步结果。无法核实会话状态时仅查看。项目尚未开放时可点 `Open project`。
-- 列表按需刷新，Mac 目录缓存约 15 秒。预览只展示文字，历史图片标记为在 Mac 上，工具日志不会从桌面导入。归档、子代理、独立 exec 任务和可识别的自动化会话不出现在待加入列表。未读点和完成提示在浏览器内生效，页面关闭时不发送系统推送。
+- 列表按需刷新，Mac 目录缓存约 15 秒。预览只展示文字，历史图片标记为在 Mac 上，工具日志不会从桌面导入。归档、子代理、独立 exec 任务和可识别的自动化会话不出现在待加入列表。每行只有一个状态点。未读标题在当前浏览器中加粗，点开即清除，不弹完成通知。
 
 ## 网页使用
 
@@ -23,104 +76,25 @@
 - 手机从页面左边缘向右滑可打开侧边栏，打开后向左滑或点空白处关闭。短距离滑动取消；竖向滚动、输入框操作和弹窗不会触发侧栏。
 - 输入框的模型选择用于下一条消息，后台刷新不会用历史消息覆盖它。每次发送会固定该次的模型和 reasoning 设置；运行过程中改选仅影响下一条。模型列表来自 Mac，服务端仍可能限流或拒绝访问，此时显示错误，不自动换模型。
 - 运行中仍可输入：`Queue` 把消息存到 Mac，在同一对话中按顺序执行，接续上一条完成后的上下文；刷新或关掉手机页面不影响队列。网页执行的排队消息保留发送时选择的模型和图片，最多等待 20 条。Mac 控制服务重启会重新查询已移交的消息，其他未完成消息会保留内容并标为中断。不会自动重发。
-- `Steer` 给正在运行的 Codex 立即补充要求，走官方 App Server 的 `turn/steer`，使用当前任务的模型，不创建新一轮；可能要等正在执行的工具结束后才能体现新要求。Codex 就绪后才显示此按钮，Claude 暂只支持排队。引导内容保存在对应轮次，任务结束后继续提问用 `Send`。
-- 由网页服务直接执行的 Codex 任务默认 Full access：新聊天和续聊都使用 `danger-full-access` 与 `approval_policy="never"`，包括 General。可以读写当前 Mac 用户能访问的文件并运行命令，不再限制于所选项目，不弹 CLI 审批；不会获得管理员权限，也不绕过 macOS 隐私授权。输入框下显示 `Full access · Mac`。全局 Codex 配置不受影响。
+- `Steer` 给正在运行的 Codex 立即补充要求，走官方 App Server 的 `turn/steer`，使用当前任务的模型，不创建新一轮；可能要等正在执行的工具结束后才能体现新要求。Codex 启动期间按钮暂时禁用，Claude 运行时只显示停止和排队操作。引导内容保存在对应轮次，任务结束后继续提问用 `Send`。
+- 由网页服务直接执行的 Codex 任务默认 Full access：新聊天和续聊都使用 `danger-full-access` 与 `approval_policy="never"`，包括 General。可以读写当前 Mac 用户能访问的文件并运行命令，不再限制于所选项目，不弹 CLI 审批；不会获得管理员权限，也不绕过 macOS 隐私授权。点连接状态可查看权限。全局 Codex 配置不受影响。
 - 每条 AI 回复把过程与答案放在一起：运行时展开进度说明和工具，工具详情按需展开；成功后过程自动折叠，最终回答留在下方。展开 `Completed` 可查看之前的过程，内容不会被删除；失败保留展开的诊断。进度来自 CLI 输出事件，耗时不代表剩余时间。
 - 回复支持 Markdown 标题、加粗、斜体、列表、引用、链接、表格、代码高亮和复制代码；窄屏表格与代码可横向滚动。渲染使用本地打包的 markdown-it 和 highlight.js，不执行回复中的 HTML，也不自动下载回复中的远程图片。
 - 回复里的 Mac 文件路径、`file:///`、相对项目路径和带 `#L行号`／`:行号` 的代码引用，会在已打开的项目内直接打开文件预览并定位行号；PDF 和常见 Office 文件链接也可点击。项目菜单中的 `Files` 可逐级浏览文件。隐藏目录、密钥文件和超过大小限制的文件不会在网页中预览。
 - `Files` 放在聊天标题右侧。PDF 使用本地打包的 PDF.js 在手机浏览器内逐页显示，不依赖 Mac 上的 `pdftotext`；也可点 `Open PDF` 或 `Save to Files` 在手机中打开、保存。`Show hidden` 可查看隐藏/生成目录（密钥与凭据仍不会展示）。DOCX、XLSX、PPTX 会提取正文/表格/幻灯片文本，其他格式仍提供 `Open in Mac app`。
 - 消息中的 DOCX、XLSX、PPTX、PDF 附件现在同时提供 `Preview` 和下载；预览面板里的 `Open in Mac app` 会调用 Mac 默认关联软件（Word、Excel、PowerPoint、Preview 等）。
 - 消息文本支持双击整段选择；后台刷新会尽量保留当前选区。链接、按钮、工具详情和代码复制按钮保留各自的原生交互。
-- 输入框下面选择模型和 `Reasoning`。模型列表来自本机 Codex；选择传入网页服务的运行命令，交给桌面端排队时沿用桌面设置。模型服务的限流、额度和访问权限仍由当前账号决定。
+- Codex 可以在输入框下面选择模型和 `Reasoning`。模型列表来自本机 Codex；选择传入网页服务的运行命令，交给桌面端排队时沿用桌面设置。模型服务的限流、额度和访问权限仍由当前账号决定。
 - 点击回形针直接打开系统文件选择器，图片和文档使用同一个入口。每条消息最多 4 个附件，支持图片、PDF、DOCX/XLSX/PPTX、文本、数据和常见代码文件。文档单个最大 8 MB；原图最大 25 MB，浏览器适度压缩后须小于 8 MB，最长边 2560 像素，PNG 保留无损格式。最多同时上传两个，显示准备、百分比、处理和重试状态。图片作为模型图片输入；文档保存到 Mac 后由代理按实际路径读取，读取能力取决于文件格式和 Mac 工具。发送后的文件卡片可下载原文件，图片可全屏查看与缩放；GIF 只保留静态画面。
 - 刷新时先从当前浏览器的缓存恢复会话列表和上次会话最近 4 条记录。轮询只传当前对话的完整正文，其他对话传摘要；工作区列表最多每 15 秒刷新一次。完整聊天记录保存在 Mac。
-- 未发送的文字和已上传的附件引用按会话保存在当前浏览器，新对话的草稿按项目分开。刷新或关页重开后可继续写。清除网站数据会删除草稿，上传中的附件需要重新选择。
+- 未发送的文字、模型选择和已上传的附件引用按会话保存在当前浏览器，新对话的草稿按项目分开。刷新或关页重开后可继续写。清除网站数据会删除草稿，上传中的附件需要重新选择。
 - 点 **Stop** 后，在停止提示旁点 **Edit** 可以修改原消息。**Send** 会在原会话中追加一条消息，保留原记录和已执行的操作。点 **Cancel** 或发送成功后，会恢复编辑前输入框里的草稿。
 - 多图预览：发送前的附件、同一条消息中的图片都可以左右滑动或点箭头翻页，顶部显示页码；电脑也可拖动或用方向键。图片跟随手指移动，松手后平滑翻页；短拖和首尾越界会回弹。放大后拖动查看图片，点 `Fit` 恢复滑动翻页。系统启用减少动态效果时关闭翻页过渡动画。
 - 状态颜色：Queued 蓝色、Running 琥珀色、Completed 绿色、Failed 红色。Sending 是请求发送中的临时提示；Preparing / Uploading / Processing 是图片状态。
-- 点 Send 后消息先在手机本地浮入对话并显示发送动效，再等待 Mac 确认；确认不重复播放气泡动画，旧轮询也不会覆盖刚发送的消息。网络失败会明确提示未确认，不能把本地气泡当成任务已经执行。
+- 点 Send 或按 ⌘/Ctrl + Enter 后消息先在手机本地浮入对话并显示发送动效，再等待 Mac 确认；确认不重复播放气泡动画，旧轮询也不会覆盖刚发送的消息。网络失败会明确提示未确认，不能把本地气泡当成任务已经执行。
 - 文件和程序运行在选定的 Mac 文件夹中。附件保存在运行目录的 `attachments/`，读取需要控制令牌。聊天和附件不会因刷新而消失。
-- 当前工作台默认用 Codex 执行任务，同时保留 Claude provider 按钮和图标。Claude 尚未接入时，点击会显示本机配置提示；接入并通过可用性检查后，可在同一工作台切换到 Claude。
 
-## 可选：Claude 官方 API
-
-后端保留 Claude Code API 适配器，网页也已保留 provider 选择入口，但尚未配置密钥，也没有验证真实 API 回复。以后启用内嵌 Claude agent 时，仍需完成本机配置和实际调用验收。
-
-Mac 安装 Claude Code 后，双击本目录的 `Configure Claude.command`，在终端输入 Anthropic API Key。脚本先调用官方 Models API 校验，再将密钥以仅当前用户可读写的权限保存到 `~/.config/agent-control-plane/anthropic.json`，不会写入项目、网页或聊天记录。校验通过不代表生成额度一定充足，首次仍需发送一条消息验证。
-
-适配器默认模型为 Sonnet，支持 Sonnet／Haiku／Opus 别名、原生会话续聊和结构化工具事件。每次调用配置 `--max-budget-usd 1` 和最多 20 个 agent 轮次；预算由 Claude Code 执行，不等同于平台账户的硬性消费上限。模型权限与实际费用由官方 API 账户决定。
-
-General 对话关闭工具。项目对话允许读取、搜索和编辑文件；CLI 使用 restricted 模式约束文件工具范围，不读取项目 hooks 或个人 MCP 配置。Bash 需要授权的调用不会自动执行，网页会标出未执行；当前没有手机端授权确认流程。API 请求直接从 Mac 发往 `https://api.anthropic.com`。
-
-手机网页 → VPS HTTPS 入口 → Mac 反向连接 → 本地 agent/训练 worker。
-
-本目录不保存 API key、SSH 私钥或服务器密码。VPS 不直接访问 Mac 文件系统；Mac 主动建立加密反向连接，网页只调用允许的任务接口。
-
-先在 Mac 本地运行确认网页，再配置 VPS。域名和 SSH 密钥完成后，手机才能从公网访问。反向 SSH 客户端必须运行在 Mac 上，VPS 只接受来自 Mac 的连接；不要在网页里提交 API key 或密码。
-
-## Mac 一次性初始化
-
-确认 SSH 密钥可以登录 VPS 后，在 Mac 执行：
-
-```bash
-cd /Users/chelsea/Desktop/agent-control-plane/mac
-./install_local.sh
-```
-
-它会生成私有 `.env`、安装两个 `launchd` 服务，并让控制服务和反向隧道自动重启。控制服务日志在 `mac/logs/`；隧道在 SSH 密钥配置完成前会失败并自动重试。
-
-验收命令：
-
-```bash
-./diagnose.sh
-```
-
-## VPS 一次性初始化
-
-在火山引擎 ECS 网页终端中保持 root 身份，执行本目录里的 `vps/bootstrap_vps.sh`。如果不能直接上传文件，可把脚本内容复制到终端创建文件；它会询问 Mac 公钥和域名。不要把 SSH 私钥粘贴进去。
-
-另外在火山引擎实例的安全组中放行 TCP `80` 和 `443`；云安全组与 Ubuntu 内的 UFW 是两层独立防火墙，必须同时放行。
-
-更方便的方式是在 Mac 生成一条粘贴命令：
-
-```bash
-cd /Users/chelsea/Desktop/agent-control-plane/vps
-./make_paste_command.sh | pbcopy
-```
-
-然后到 ECS 网页终端粘贴并回车。终端会自动还原并运行初始化脚本。
-
-更推荐直接从 Mac 通过已验证的 SSH 密钥执行，完全不需要复制长命令：
-
-```bash
-cd /Users/chelsea/Desktop/agent-control-plane/vps
-./run_remote_from_mac.sh
-```
-
-它会在 VPS 上执行初始化；没有域名时自动使用 IP-only HTTP 模式，不再交互询问域名。
-
-没有域名时，手机直接打开：
-
-```text
-http://118.196.45.209
-```
-
-控制令牌只保存在 Mac 的 `mac/.env`（运行副本在 `~/agent-control-plane-runtime/.env`）。在 Mac 查看它：
-
-```bash
-grep '^CONTROL_TOKEN=' ~/agent-control-plane-runtime/.env
-```
-
-IP-only 模式没有 HTTPS，不要在网页里提交 API key、密码或私密项目内容；正式长期使用应绑定域名并启用 HTTPS。
-
-如果 `chelsea` 的 sudo 密码不确定，直接用 root 网页登录密码运行：
-
-```bash
-cd /Users/chelsea/Desktop/agent-control-plane/vps
-./run_remote_as_root.sh
-```
-
-# Git project setup
+## Git project setup
 
 Use **project ⋯ → Git & GitHub** for local status, GitHub connection and push. The panel shows the current branch, uncommitted file count and remote destination. **Review & commit with Codex** prepares a message for review; it does not send it automatically. Project implementation tasks automatically commit their own verified changes when Git is initialized and the work can be separated safely. If the folder is not a Git repository, the agent reports that it could not commit. Service-owned folders cannot be physically renamed; **Rename display name** remains available.
 
@@ -128,7 +102,7 @@ Failed turns retain their original status and output. Connector errors, authenti
 
 ## Chat controls
 
-An idle chat uses **Send**. During a run, an empty composer shows a square **Stop** button. With text or images in the composer, it shows **Stop**, **Steer**, and **Queue**. Queue starts the next turn after the current one, using the selected agent/model. Steer adds guidance to the running Codex turn with its existing model; the button stays visible but disabled during startup or when that agent cannot accept guidance. Uploading images blocks sending and steering, but does not block Stop.
+An idle chat uses **Send**. During a run, an empty composer shows a square **Stop** button. With text or images in the composer, it shows **Stop**, **Steer**, and **Queue**. Queue starts the next turn after the current one, using the selected agent/model. Steer adds guidance to the running Codex turn with its existing model; the button stays visible but disabled during startup and is hidden for Claude. Uploading images blocks sending and steering, but does not block Stop.
 
 Stop requests interruption of the active turn and cancels the queued messages visible when clicked. It preserves draft text, partial output, chat history and existing file changes. It is not process suspension or rollback. Stopped queued messages are not automatically replayed; send a new message to continue. Old stop requests are bound to specific turn IDs and cannot cancel a later unseen turn. **Review push** is inside **Git & GitHub**, outside the chat composer.
 

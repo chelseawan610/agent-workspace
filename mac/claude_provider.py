@@ -6,22 +6,22 @@ from pathlib import Path
 
 CREDENTIALS = Path.home() / '.config' / 'agent-control-plane' / 'anthropic.json'
 MODELS = [
-    {'id': 'sonnet', 'name': 'Claude Sonnet', 'description': 'Daily coding · Claude Code model alias', 'efforts': []},
-    {'id': 'haiku', 'name': 'Claude Haiku', 'description': 'Lightweight tasks · Claude Code model alias', 'efforts': []},
-    {'id': 'opus', 'name': 'Claude Opus', 'description': 'Complex tasks · higher API cost', 'efforts': []},
+    {'id': 'sonnet', 'name': 'Claude Sonnet', 'description': 'Everyday coding', 'efforts': []},
+    {'id': 'haiku', 'name': 'Claude Haiku', 'description': 'Lightweight tasks', 'efforts': []},
+    {'id': 'opus', 'name': 'Claude Opus', 'description': 'Complex tasks', 'efforts': []},
 ]
 
 
 def api_key():
     try:
         value = json.loads(CREDENTIALS.read_text()).get('api_key', '')
-        return value if isinstance(value, str) else ''
+        return value.strip() if isinstance(value, str) else ''
     except (OSError, ValueError, AttributeError):
         return ''
 
 
 def capabilities(binary):
-    installed = bool(shutil.which(binary) or Path(binary).is_file())
+    installed = bool(shutil.which(binary))
     configured = bool(api_key())
     return {'available': installed and configured, 'installed': installed,
             'configured': configured, 'default_model': 'sonnet', 'models': MODELS,
@@ -49,7 +49,7 @@ def command(binary, general=False, model='', effort='', images=None):
         raise ValueError('Choose a Claude model from the model menu.')
     if effort:
         raise ValueError('Use default reasoning for Claude.')
-    result = [binary, '--bare', '--restricted', '-p', '--output-format', 'stream-json', '--verbose',
+    result = [binary, '--bare', '--restricted', '--strict-mcp-config', '-p', '--output-format', 'stream-json', '--verbose',
               '--include-partial-messages', '--model', model or 'sonnet',
               '--max-budget-usd', os.environ.get('CLAUDE_MAX_BUDGET_USD', '1'), '--max-turns', '20']
     if general:
@@ -71,6 +71,7 @@ class Stream:
         self.failed = False
         self.finished = False
         self.session_id = None
+        self.last_text = None
 
     def feed(self, line):
         try:
@@ -85,6 +86,8 @@ class Stream:
             self.session_id = event['session_id']
             out.append({'type': 'thread.started', 'thread_id': self.session_id})
         def item(value):
+            if value['type'] == 'agent_message':
+                self.last_text = value['text']
             out.append({'type': 'item.updated', 'item': value.copy()})
         if kind == 'stream_event':
             detail = event.get('event', {})
@@ -118,13 +121,13 @@ class Stream:
                     item(tool)
         elif kind == 'result':
             self.finished = True
-            self.failed = bool(event.get('is_error')) or event.get('subtype') != 'success'
+            self.failed = self.failed or bool(event.get('is_error')) or event.get('subtype') != 'success'
             if event.get('permission_denials'):
                 self.failed = True
                 out.append({'type': 'error', 'message': 'Some tool calls need approval on your Mac. They were not executed.'})
             if self.failed:
                 out.append({'type': 'error', 'message': '\n'.join(event.get('errors') or []) or event.get('result') or f"Claude stopped: {event.get('subtype', 'error')}"})
-            elif event.get('result'):
+            elif event.get('result') and event['result'] != self.last_text:
                 item({'id': 'claude-final', 'type': 'agent_message', 'text': event['result']})
         elif kind == 'error':
             self.failed = True

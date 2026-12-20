@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import threading
+import tempfile
 import uuid
 import time
 import shutil
@@ -28,15 +29,16 @@ from desktop_sync import DesktopProjects
 import mac_history as mac
 
 ROOT = Path(__file__).resolve().parent
-REPO = Path(os.environ.get("AGENT_REPO", "/Users/chelsea/Desktop/cs336/agent-demo"))
-CONTROL_REPO = Path(os.environ.get("CONTROL_REPO", "/Users/chelsea/Desktop/agent-control-plane"))
-WORKSPACE_ROOTS = [Path.home() / "Desktop", Path.home() / "Desktop" / "cs336"]
+DEFAULT_SOURCE = ROOT.parent if ROOT.name == "mac" else Path.home() / "Desktop" / "agent-control-plane"
+CONTROL_REPO = Path(os.environ.get("CONTROL_REPO") or DEFAULT_SOURCE)
+REPO = Path(os.environ.get("AGENT_REPO") or CONTROL_REPO)
+WORKSPACE_ROOTS = [Path.home() / "Desktop"]
 STATIC = ROOT / "static"
 HOST = os.environ.get("MAC_BIND_HOST", "127.0.0.1")
 PORT = int(os.environ.get("MAC_BIND_PORT", "8000"))
 CONTROL_TOKEN = os.environ.get("CONTROL_TOKEN", "")
 CODEX_BIN = os.environ.get("CODEX_BIN", "codex")
-CLAUDE_BIN = os.environ.get("CLAUDE_BIN") or str(Path.home() / '.local' / 'bin' / 'claude')
+CLAUDE_BIN = os.environ.get("CLAUDE_BIN") or shutil.which("claude") or str(Path.home() / '.local' / 'bin' / 'claude')
 JOBS: dict[str, dict] = {}
 JOB_LOCK = threading.RLock()
 JOB_CONDITION = threading.Condition(JOB_LOCK)
@@ -788,6 +790,12 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
         attachment_ids = []
     if not isinstance(attachment_ids, list) or len(attachment_ids) > 4 or any(not isinstance(item, str) for item in attachment_ids):
         raise ValueError("Attach up to four files or images per message.")
+    if provider == 'claude':
+        if general and attachment_ids:
+            raise ValueError('Use Codex for General attachments.')
+        setup = claude_provider.capabilities(CLAUDE_BIN)
+        if not setup['available']:
+            raise ValueError(setup['setup_message'])
     images = [get_attachment(DB_PATH, image_id) for image_id in dict.fromkeys(attachment_ids)]
     options = (model, effort, [path for record, path in images if record.get('kind') != 'file'])
     execution_prompt = attachment_context(prompt, images)
@@ -835,6 +843,7 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
 
     def worker() -> None:
         process = None
+        uploads = None
         def update(**values):
             with JOB_LOCK:
                 if turn.get('stop_requested'):
@@ -860,31 +869,41 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
             session = mac.current_id({'turns':history, 'mac_thread':job.get('mac_thread')})
             if provider == 'codex' and session and CODEX_LIVE:
                 history = [{'provider':'codex', 'session_id':session}]
-            command, input_text = execution_request(provider, workdir, history, execution_prompt, *options)
+            task_prompt = execution_prompt
+            if provider == 'claude' and images:
+                # Expose only copies of the current message's documents to restricted file tools.
+                uploads = tempfile.TemporaryDirectory(prefix='workspace-uploads-', ignore_cleanup_errors=True)
+                documents = [(record, Path(shutil.copyfile(path, Path(uploads.name) / path.name)))
+                             for record, path in images]
+                task_prompt = attachment_context(prompt, documents)
+            command, input_text = execution_request(provider, workdir, history, task_prompt, *options)
+            if uploads:
+                command.extend(['--add-dir', uploads.name])
             if general:
                 input_text = 'This is General chat, not a project task. Answer conversationally. You may read user-attached files to answer the request. Do not inspect other local files or modify files unless explicitly requested.\n\n' + input_text
+            def emit(event):
+                with JOB_LOCK:
+                    if event.get('type') == 'thread.started':
+                        turn['session_id'] = event['thread_id']
+                        if provider == 'codex' and not session:
+                            LIBRARY.expires = 0
+                    output = turn['output']
+                    # Replace successive snapshots of one streamed item instead of
+                    # retaining a growing duplicate of its text for every token.
+                    if event.get('item', {}).get('id') and output:
+                        head, _, tail = output.rstrip('\n').rpartition('\n')
+                        try:
+                            previous_event = json.loads(tail)
+                        except ValueError:
+                            previous_event = {}
+                        if previous_event.get('item', {}).get('id') == event['item']['id']:
+                            output = head + '\n' if head else ''
+                    update(output=output + json.dumps(event, ensure_ascii=False) + '\n')
+
             if provider == 'codex' and CODEX_LIVE:
                 if session and verify_idle(session, allow_queue=True) == 'queue':
                     hand_off(job, turn, session, input_text, options[2])
                     return
-                def emit(event):
-                    with JOB_LOCK:
-                        if event.get('type') == 'thread.started':
-                            turn['session_id'] = event['thread_id']
-                            if not session:
-                                LIBRARY.expires = 0
-                        output = turn['output']
-                        # Replace successive snapshots of one streamed item instead of
-                        # retaining a growing duplicate of its text for every token.
-                        if event.get('item', {}).get('id') and output:
-                            head, _, tail = output.rstrip('\n').rpartition('\n')
-                            try:
-                                previous_event = json.loads(tail)
-                            except ValueError:
-                                previous_event = {}
-                            if previous_event.get('item', {}).get('id') == event['item']['id']:
-                                output = head + '\n' if head else ''
-                        update(output=output + json.dumps(event, ensure_ascii=False) + '\n')
                 live = LiveRun(CODEX_BIN, workdir, emit)
                 if not general:
                     live.developer_instructions = (ROOT / 'codex_project_policy.md').read_text()
@@ -921,14 +940,16 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
             process.stdin.close()
             for line in process.stdout or []:
                 if stream:
-                    line = ''.join(json.dumps(event, ensure_ascii=False) + '\n' for event in stream.feed(line))
+                    for event in stream.feed(line):
+                        emit(event)
+                    continue
                 for event in output_events(line):
                     if event.get("type") == "thread.started":
                         turn["session_id"] = event.get("thread_id")
                 if line:
                     update(output=turn["output"] + line)
             code = process.wait()
-            if stream and (stream.failed or not stream.finished):
+            if stream and not turn.get('stop_requested') and (stream.failed or not stream.finished):
                 code = code or 1
                 if not stream.finished:
                     update(output=turn['output'] + json.dumps({'type': 'error', 'message': 'Claude ended without a completed response. Check your API account and connection.'}) + '\n')
@@ -946,6 +967,8 @@ def start_provider(provider: str, prompt: str, workspace: str = "project", conve
                 process.wait()
                 if process.stdout:
                     process.stdout.close()
+            if uploads:
+                uploads.cleanup()
             with JOB_CONDITION:
                 ACTIVE_RUNS.pop(turn['id'], None)
                 turn['can_steer'] = False

@@ -49,6 +49,8 @@ class ClaudeTest(unittest.TestCase):
             with patch.object(claude,'CREDENTIALS',key):
                 self.assertFalse(claude.capabilities(str(binary))['available'])
                 key.write_text(json.dumps({'api_key':'fake-secret-for-test'}))
+                self.assertFalse(claude.capabilities(str(binary))['available'])
+                binary.chmod(0o700)
                 caps=claude.capabilities(str(binary))
                 self.assertTrue(caps['available'])
                 self.assertNotIn('fake-secret',json.dumps(caps))
@@ -65,6 +67,61 @@ class ClaudeTest(unittest.TestCase):
         self.assertEqual(prompt,'Continue')
         command,_=app.execution_request('claude',Path('/tmp'),[{'provider':'codex','session_id':'other'}],'Continue')
         self.assertNotIn('--resume',command)
+
+    def test_missing_setup_and_unsupported_files_never_create_a_job(self):
+        with patch.object(app,'JOBS',{}), patch.object(app,'CLAUDE_BIN','/missing/claude'):
+            with self.assertRaisesRegex(ValueError,'Install Claude Code'):
+                app.start_provider('claude','hello','general')
+            with self.assertRaisesRegex(ValueError,'attachments'):
+                app.start_provider('claude','hello','general',attachment_ids=['document'])
+            self.assertFalse(app.JOBS)
+
+    def test_cli_interrupt_resume_and_single_streamed_answer(self):
+        import sys
+        import time
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root/'claude'
+            binary.write_text(f'#!{sys.executable}\n' + '''import sys, time, json
+prompt = sys.stdin.read()
+assert '--strict-mcp-config' in sys.argv
+print(json.dumps({'type':'system','session_id':'mock-session'}),flush=True)
+if prompt.endswith('please wait'):
+    time.sleep(15)
+else:
+    assert sys.argv[-2:] == ['--resume','mock-session']
+    print(json.dumps({'type':'stream_event','event':{'type':'message_start','message':{'id':'m'}}}))
+    for text in ['hello', ' again']:
+        print(json.dumps({'type':'stream_event','event':{'type':'content_block_delta','delta':{'type':'text_delta','text':text}}}))
+    print(json.dumps({'type':'assistant','message':{'id':'m','content':[{'type':'text','text':'hello again'}]}}))
+    print(json.dumps({'type':'result','subtype':'success','result':'hello again'}))
+''')
+            binary.chmod(0o700)
+            key = root/'mock.json'
+            key.write_text(json.dumps({'api_key':'local-test-only'}))
+            def wait_for(condition):
+                deadline = time.monotonic()+5
+                while time.monotonic()<deadline:
+                    with app.JOB_LOCK:
+                        if condition():
+                            return
+                    time.sleep(.02)
+                self.fail('Timed out waiting for mock Claude process')
+            with patch.object(claude,'CREDENTIALS',key), patch.object(app,'CLAUDE_BIN',str(binary)), \
+                 patch.object(app,'DB_PATH',root/'test.db'), patch.object(app,'JOBS',{}):
+                app.db_init()
+                job_id=app.start_provider('claude','please wait','general')
+                turns=app.JOBS[job_id]['turns']
+                wait_for(lambda: turns[0].get('session_id'))
+                app.stop_provider(job_id,[turns[0]['id']])
+                wait_for(lambda: turns[0]['id'] not in app.ACTIVE_RUNS)
+                self.assertEqual(turns[0]['state'],'stopped')
+                self.assertNotIn('error',turns[0]['output'])
+                app.start_provider('claude','revised','general',job_id)
+                wait_for(lambda: turns[1]['state'] in ('failed','succeeded') and turns[1]['id'] not in app.ACTIVE_RUNS)
+                self.assertEqual(turns[1]['state'],'succeeded',turns[1]['output'])
+                self.assertEqual(app.assistant_text(turns[1]),'hello again')
+                self.assertEqual(turns[1]['output'].count('agent_message'),1)
 
     def test_general_has_no_tools_and_project_never_bypasses_permissions(self):
         cmd=claude.command('claude',general=True)

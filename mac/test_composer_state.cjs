@@ -22,7 +22,7 @@ assert.equal(state(job,false,false,false,true).label,'Stopping…');
 job.turns[0].stop_requested=true;
 assert.equal(state(job,true).sendDisabled,true);
 delete job.turns[0].stop_requested;job.turns[0].provider='claude';
-assert.equal(state(job,true).steerDisabled,true);assert.equal(state(job,true).showSteer,true);
+assert.equal(state(job,true).steerDisabled,true);assert.equal(state(job,true).showSteer,false);
 job.state='stopped';job.turns[0].state='stopped';
 assert.equal(state(job,true).label,'Send');assert.equal(state(job,true).showStop,false);
 const pending={state:'queued',turns:[{id:'pending',state:'queued',local_pending:true}]};

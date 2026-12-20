@@ -1,4 +1,4 @@
-# 把 example.com 换成你的域名；DNS A 记录指向 118.196.45.209
-example.com {
+# Replace with your own domain. Keep the reverse tunnel on loopback.
+workspace.example.com {
     reverse_proxy 127.0.0.1:18000
 }

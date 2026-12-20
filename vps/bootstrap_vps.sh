@@ -1,57 +1,40 @@
 #!/usr/bin/env bash
+# Prepare Caddy on a dedicated Ubuntu host. Existing SSH access stays unchanged.
 set -euo pipefail
-
 if [[ "$(id -u)" -ne 0 ]]; then
-  echo "Run this script as root in the ECS web terminal."
+  echo 'Run as root on the VPS.' >&2
   exit 1
 fi
-
-SSH_PUBLIC_KEY="$(head -n 1 /home/chelsea/.ssh/authorized_keys 2>/dev/null || true)"
-if [[ -z "$SSH_PUBLIC_KEY" ]]; then
-  read -r -p "Mac public SSH key (ssh-ed25519 ...): " SSH_PUBLIC_KEY </dev/tty
-else
-  echo "Using the existing first public key for chelsea."
+DOMAIN="${1:-${DOMAIN:-}}"
+if [[ -z "$DOMAIN" ]]; then
+  read -r -p 'HTTPS domain (workspace.example.com): ' DOMAIN </dev/tty
 fi
-DOMAIN="${DOMAIN:-}"
-
-if [[ "$SSH_PUBLIC_KEY" != ssh-* ]]; then
-  echo "Invalid public key format. It must start with ssh-ed25519, ssh-rsa, or similar."
+if [[ ! "$DOMAIN" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.[a-zA-Z]{2,}$ ]]; then
+  echo 'Provide a domain name without a scheme, path or port.' >&2
   exit 1
 fi
-
-apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y ufw caddy
-
-if ! id chelsea >/dev/null 2>&1; then
-  useradd --create-home --shell /bin/bash chelsea
+port="${2:-${VPS_FORWARD_PORT:-18000}}"
+if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || ((port > 65535)); then
+  echo 'Invalid tunnel port.' >&2
+  exit 1
 fi
-usermod -aG sudo chelsea
-install -d -m 700 -o chelsea -g chelsea /home/chelsea/.ssh
-printf '%s\n' "$SSH_PUBLIC_KEY" > /home/chelsea/.ssh/authorized_keys
-chown chelsea:chelsea /home/chelsea/.ssh/authorized_keys
-chmod 600 /home/chelsea/.ssh/authorized_keys
-
-ufw allow 22/tcp
-ufw allow 80/tcp
-ufw allow 443/tcp
-ufw --force enable
-
-if [[ -n "$DOMAIN" ]]; then
-  cat > /etc/caddy/Caddyfile <<EOF
-$DOMAIN {
-    reverse_proxy 127.0.0.1:18000
-}
-EOF
-else
-  cat > /etc/caddy/Caddyfile <<'EOF'
-:80 {
-    reverse_proxy 127.0.0.1:18000
-}
-EOF
+config=/etc/caddy/Caddyfile
+existing=false
+if [[ -e "$config" ]]; then existing=true; fi
+if ! command -v caddy >/dev/null; then
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y caddy
 fi
-
+site="$(mktemp)"
+trap 'rm -f "$site"' EXIT
+printf '%s {\n    reverse_proxy 127.0.0.1:%s\n}\n' "$DOMAIN" "$port" > "$site"
+caddy validate --config "$site" --adapter caddyfile
+if [[ "$existing" == true ]] && ! cmp -s "$site" "$config"; then
+  echo 'Existing Caddyfile preserved. Merge this site manually and reload Caddy.'
+  cat "$site"
+  exit 1
+fi
+install -m 644 "$site" "$config"
 systemctl enable --now caddy
 systemctl reload caddy
-echo "VPS ready. Test SSH from the Mac as: ssh chelsea@$(hostname -I | awk '{print $1}')"
-echo "The Mac reverse tunnel must be running before the proxy can show the control page."
-echo "IMPORTANT: also allow TCP 80 and 443 in the Volcengine ECS security group. UFW alone is not enough."
+echo "Caddy configured for https://${DOMAIN}/. Check DNS, firewall and the Mac tunnel."

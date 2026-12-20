@@ -9,16 +9,24 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+from launch_agents import service_label
+
 
 def main():
     source = Path(__file__).resolve().parent
     runtime = Path.home() / "agent-control-plane-runtime"
+    label = service_label('agent-control-plane', runtime)
+    target = f'gui/{os.getuid()}/{label}'
+    subprocess.run(['launchctl', 'print', target], check=True, stdout=subprocess.DEVNULL)
+    port = 8000
     token = ""
     for line in (runtime / ".env").read_text().splitlines():
         name, _, value = line.removeprefix("export ").partition("=")
+        if name.strip() == "MAC_BIND_PORT":
+            port = int(shlex.split(value)[0])
         if name.strip() == "CONTROL_TOKEN":
             token = shlex.split(value)[0]
-    request = urllib.request.Request("http://127.0.0.1:8000/api/jobs", headers={"Authorization": f"Bearer {token}", "X-Selected-Chat":"none"})
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/api/jobs", headers={"Authorization": f"Bearer {token}", "X-Selected-Chat":"none"})
     with urllib.request.urlopen(request, timeout=10) as response:
         jobs = json.load(response)["jobs"]
     if any(job.get("state") in {"queued", "running"} for job in jobs):
@@ -48,7 +56,7 @@ def main():
     shutil.copytree(source / 'static' / 'vendor', runtime / 'static' / 'vendor', dirs_exist_ok=True)
     for filename in ("mac-chats.js", "ui.js", "ui.css", "git-ui.js", "index.html", "auth.js", "manifest.webmanifest", "icon.svg", "apple-touch-icon.png", "workspace.js", "workspace.css", "richtext.js"):
         shutil.copy2(source / "static" / filename, runtime / "static" / filename)
-    subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/com.chelsea.agent-control-plane"], check=True)
+    subprocess.run(["launchctl", "kickstart", "-k", target], check=True)
     print(f"Deployed. Preserved {len(jobs)} chats. Backup: {backup}")
 
 
