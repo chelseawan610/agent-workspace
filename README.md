@@ -35,8 +35,8 @@ Agent Workspace is a self-hosted development workspace for your phone. All you n
 You need macOS, Python 3.11 or later, and a Codex CLI signed in on the Mac. The server uses the Python standard library and ships with its [browser dependencies](mac/static/vendor/README.md). Local use requires no VPS, Node.js, or frontend build.
 
 ```bash
-git clone https://github.com/chelseawan610/personal-agent-workplace-website.git
-cd personal-agent-workplace-website/mac
+git clone https://github.com/chelseawan610/agent-workspace.git
+cd agent-workspace/mac
 ./install_local.sh
 ./diagnose.sh
 ```

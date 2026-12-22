@@ -35,8 +35,8 @@ Agent Workspace 是一个自托管的移动开发工作台。手机只需要浏�
 准备一台 Mac、Python 3.11 或更高版本，以及已在本机登录的 Codex CLI。服务使用 Python 标准库，[网页依赖](mac/static/vendor/README.md)已随仓库提供。只在本机使用时无需 VPS、Node.js 或前端构建。
 
 ```bash
-git clone https://github.com/chelseawan610/personal-agent-workplace-website.git
-cd personal-agent-workplace-website/mac
+git clone https://github.com/chelseawan610/agent-workspace.git
+cd agent-workspace/mac
 ./install_local.sh
 ./diagnose.sh
 ```
