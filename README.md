@@ -8,6 +8,12 @@ You leave with tests still running. On your phone, you open the same Codex conve
 
 Agent Workspace is a self-hosted development workspace for your phone. All you need on the phone is a browser. Your Mac holds the working files, runs commands, and handles Git. Once the Mac accepts a task, you can close the tab and let it run.
 
+## Why I built this
+
+I built Agent Workspace for my own API-based Codex workflow. I wanted to keep using Codex on my Mac and pick up the same work from my phone, with a familiar chat interface and direct access to my projects, files, and Git workflow.
+
+It is an independent, self-hosted project for people with a similar workflow or who want to manage their own setup. If the official Codex Remote Control already meets your needs, you may not need this. Agent Workspace is not affiliated with or endorsed by OpenAI.
+
 ![Three mobile screens showing Mac chat selection, a running task with Steer and Queue, and a Git push preview](docs/images/workflow.png)
 
 *Three views of the same example project. Screenshots use demo data.*
